@@ -184,9 +184,10 @@ namespace Poker.Foundation
             BigBlindSeat = hand.BigBlindSeat;
             CurrentSeat = hand.CurrentSeat;
             board = CopyBoard(hand);
+            RunoutHandsPublic = IsLockedRunout(hand);
             seats = new HoldemSeatView[roster.Length];
             for (int i = 0; i < roster.Length; i++)
-                seats[i] = CreateSeatView(roster[i], i, viewer, baseRosterLedger, hand);
+                seats[i] = CreateSeatView(roster[i], i, viewer, baseRosterLedger, hand, RunoutHandsPublic);
             LegalActions = hand.CurrentSeat == viewer ? hand.CurrentBetting.GetLegalActions() : null;
             Result = hand.IsComplete
                 ? new HoldemPublicResult(hand.Result, hand, roster, viewer)
@@ -212,6 +213,7 @@ namespace Poker.Foundation
         public HoldemSettlementState SettlementState { get; }
         public bool IsSettlementPending => SettlementState == HoldemSettlementState.AwaitingOddChipPriority;
         public bool IsRevealPending { get; }
+        public bool RunoutHandsPublic { get; }
         public bool IsDealPending { get; }
         public bool IsFinalConversationPending { get; }
         public HoldemDealWindow PendingDeal { get; }
@@ -289,7 +291,7 @@ namespace Poker.Foundation
         }
 
         private static HoldemSeatView CreateSeatView(SeatId seat, int tableIndex,
-            SeatId viewer, ChipLedger baseRosterLedger, HoldemHand hand)
+            SeatId viewer, ChipLedger baseRosterLedger, HoldemHand hand, bool runoutHandsPublic)
         {
             bool dealt = hand.WasDealtIn(seat);
             bool folded = dealt && hand.IsFolded(seat);
@@ -299,7 +301,7 @@ namespace Poker.Foundation
                 : hand.IsComplete && chips.Stack == 0 ? HoldemSeatStatus.Busted
                 : hand.IsAllIn(seat) && !hand.IsComplete ? HoldemSeatStatus.AllIn
                 : HoldemSeatStatus.Active;
-            bool revealHoles = dealt && (seat == viewer || hand.HasRevealedHand(seat));
+            bool revealHoles = dealt && (seat == viewer || hand.HasRevealedHand(seat) || runoutHandsPublic && !folded);
             Card[] holes = revealHoles ? CopyHoles(hand, seat) : Array.Empty<Card>();
             HandValue? value = null;
             Card[] best = Array.Empty<Card>();
@@ -316,6 +318,22 @@ namespace Poker.Foundation
                 seat == hand.ButtonSeat, hasBlinds && seat == hand.SmallBlindSeat, hasBlinds && seat == hand.BigBlindSeat,
                 hand.CurrentSeat == seat, status, chips,
                 dealt ? hand.GetStreetContribution(seat) : 0, awarded, holes, value, best);
+        }
+
+        private static bool IsLockedRunout(HoldemHand hand)
+        {
+            if (hand.Config.BettingPolicy != HoldemBettingPolicy.NoLimit
+                || hand.Config.AccusationMode != HoldemAccusationMode.Disabled
+                || !hand.CurrentBetting.IsComplete || (!hand.IsDealPending && !hand.IsRevealPending)) return false;
+            int live = 0, funded = 0;
+            for (int i = 0; i < hand.DealtInSeatCount; i++)
+            {
+                var seat = hand.GetDealtInSeatAt(i);
+                if (hand.IsFolded(seat)) continue;
+                live++;
+                if (!hand.IsAllIn(seat)) funded++;
+            }
+            return live >= 2 && funded <= 1;
         }
 
         private static Card[] CopyBoard(HoldemHand hand)

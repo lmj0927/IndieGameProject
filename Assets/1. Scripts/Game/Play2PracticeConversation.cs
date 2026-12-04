@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Poker.Application;
 using Poker.Foundation;
 using Poker.Transport;
@@ -12,9 +13,10 @@ internal sealed class Play2PracticeConversation
         { "2", "3", "4", "5", "6", "7", "8", "9", "10", "잭", "퀸", "킹", "에이스" };
     private string handId;
     private int street = -1;
-    private int speaker;
+    private bool requestedThisStreet;
+    private readonly HashSet<int> spokenSeats = new HashSet<int>();
     private readonly HoldemPracticeClues clues = new HoldemPracticeClues();
-    private int lastPhrase = -1;
+    private string lastTableLine;
 
     internal void Observe(HoldemRoomPacket view)
     {
@@ -22,16 +24,18 @@ internal sealed class Play2PracticeConversation
     }
 
     internal bool TryAccuse(HoldemRoomPacket table, HoldemHostCommandBridge host, Guid connection,
-        IRandomSource random, bool dealerAvailable)
+        IRandomSource random)
     {
         int target = clues.Suspect;
-        if (target == 0 || target == table.game.currentSeat || !dealerAvailable
+        if (target == 0 || target == table.game.currentSeat
             || table.hasTurnAccusation && table.turnAccusation.handId == table.game.handId) return false;
         if (!host.TryCreateProjection(connection, out var own) || !own.game.canAccuseOnTurn) return false;
-        clues.PassOnClue();
         var suspect = Array.Find(own.game.seats, s => s.seat == target);
         if (suspect == null || !suspect.dealtIn || suspect.status == (int)HoldemSeatStatus.Folded
-            || random.NextInt(4) != 0) return false;
+            || suspect.status == (int)HoldemSeatStatus.Busted) return false;
+        int strength = clues.Strength;
+        clues.PassOnClue();
+        if (random.NextInt(4) >= (strength >= 2 ? 3 : 1)) return false;
         return host.Dispatch(connection, new HoldemWireRequest {
             protocol = HoldemRoomPacketMapper.ProtocolVersion, type = "turn-accusation",
             id = Guid.NewGuid().ToString("N"), sessionId = own.sessionId, handId = own.game.handId,
@@ -40,17 +44,17 @@ internal sealed class Play2PracticeConversation
     }
 
     internal void BeforeBet(HoldemRoomPacket table, HoldemHostCommandBridge host, Guid connection,
-        IRandomSource random, bool dealerAvailable)
+        IRandomSource random)
     {
         var game = table.game;
         if (handId != game.handId || street != game.street)
         {
             handId = game.handId;
             street = game.street;
-            speaker = ChooseSpeaker(game, random);
+            requestedThisStreet = false;
+            spokenSeats.Clear();
         }
-        if (game.currentSeat != speaker) return;
-        speaker = 0;
+        if (game.currentSeat <= 1 || spokenSeats.Count >= 2 || spokenSeats.Contains(game.currentSeat)) return;
         if (!host.TryCreateProjection(connection, out var own) || !own.hasChat || own.paused
             || !own.game.hasLegal || own.viewerSeat != own.game.currentSeat) return;
 
@@ -58,64 +62,42 @@ internal sealed class Play2PracticeConversation
         if (seat?.visibleCards == null || seat.visibleCards.Length != 2) return;
         bool moreCards = own.game.board.Length < 5 && street < (int)HoldemStreet.River;
         var window = own.ownUtterances;
-        bool ask = moreCards && dealerAvailable && window != null && window.canSubmit
-            && (window.unlimitedMessages || window.remaining > 0) && random.NextInt(100) < 60;
-        string line;
-        if (!moreCards) line = RiverTalk(own, random);
-        else if (!ask && random.NextInt(3) == 0)
-            line = own.game.legal.call ? $"그 {own.game.legal.callAmount}칩이 그렇게 자신 있어?" : "다들 다음 장 기다리는 눈치인데.";
-        else line = CardTalk(own, seat, random);
-        host.Dispatch(connection, new HoldemWireRequest {
+        bool ask = !requestedThisStreet && moreCards && window != null && window.canSubmit
+            && (window.unlimitedMessages || window.remaining > 0);
+        string line = ask ? RequestTalk(seat, random)
+            : !moreCards && spokenSeats.Count == 0 ? RiverTalk(own, random) : TableTalk(own.game, random);
+        if (host.Dispatch(connection, new HoldemWireRequest {
             protocol = HoldemRoomPacketMapper.ProtocolVersion, type = "chat",
             id = Guid.NewGuid().ToString("N"), sessionId = own.sessionId, handId = handId,
             version = own.game.version, street = street, text = line, toDealer = ask,
             windowId = ask ? window.windowId : null
-        });
+        }).Response.accepted)
+        {
+            spokenSeats.Add(game.currentSeat);
+            requestedThisStreet |= ask;
+            lastTableLine = line;
+        }
     }
 
-    private static int ChooseSpeaker(HoldemGamePacket game, IRandomSource random)
+    private string TableTalk(HoldemGamePacket game, IRandomSource random)
     {
-        // Pick a seat once per betting street. A raise does not trigger another burst of lines.
-        if (random.NextInt(100) >= (game.board.Length == 0 ? 90 : 65)) return 0;
-        int count = 0, chosen = 0;
-        foreach (var seat in game.seats)
-        {
-            if (seat.seat == 1 || seat.status != (int)HoldemSeatStatus.Active) continue;
-            if (random.NextInt(++count) == 0) chosen = seat.seat;
-        }
-        return chosen;
+        string[] choices = game.legal.call
+            ? new[] { $"그 {game.legal.callAmount}칩이면 다들 따라와?", "갑자기 조용해졌네. 다들 고민 중이야?", "혼자만 자신 있는 표정인데?" }
+            : new[] { "이번엔 누가 먼저 올릴까?", "다들 한 번 더 보고 싶은 눈치네.", "방금 멈칫한 사람 나만 봤어?" };
+        int index = random.NextInt(choices.Length);
+        return choices[index] == lastTableLine ? choices[(index + 1) % choices.Length] : choices[index];
     }
 
-    private string CardTalk(HoldemRoomPacket own, HoldemSeatPacket seat, IRandomSource random)
+    private static string RequestTalk(HoldemSeatPacket seat, IRandomSource random)
     {
-        var first = PokerCard.FromId(seat.visibleCards[0]);
-        var second = PokerCard.FromId(seat.visibleCards[1]);
-        var card = random.NextInt(2) == 0 ? first : second;
-        // A public hint can also be a bluff. The line never certifies a hole card.
-        if (random.NextInt(3) == 0) card = PokerCard.FromId(random.NextInt(PokerCard.DeckSize));
-        string suit = Suits[(int)card.Suit - 1], rank = Ranks[(int)card.Rank - 2];
-        // Count the speaker's cards and the public board only. The deck is hidden.
-        int suited = (first.Suit == card.Suit ? 1 : 0) + (second.Suit == card.Suit ? 1 : 0);
-        int ranked = (first.Rank == card.Rank ? 1 : 0) + (second.Rank == card.Rank ? 1 : 0);
-        foreach (int id in own.game.board)
+        var card = PokerCard.FromId(random.NextInt(4) == 0
+            ? random.NextInt(PokerCard.DeckSize) : seat.visibleCards[random.NextInt(2)]);
+        string target = random.NextInt(2) == 0 ? Suits[(int)card.Suit - 1] : Ranks[(int)card.Rank - 2];
+        return random.NextInt(3) switch
         {
-            var board = PokerCard.FromId(id);
-            if (board.Suit == card.Suit) suited++;
-            if (board.Rank == card.Rank) ranked++;
-        }
-
-        int count = suited == 4 || ranked == 4 ? 3 : 6;
-        int phrase = random.NextInt(count);
-        if (phrase == lastPhrase) phrase = (phrase + 1) % count;
-        lastPhrase = phrase;
-        return phrase switch
-        {
-            0 => $"{suit} 한 장만 더 보고 싶은데.",
-            1 => $"다음에 {suit} 나와도 다들 콜할 거야?",
-            2 => $"나는 왠지 {suit} 쪽인데.",
-            3 => $"{rank} 뜨면 판 재밌어지겠다.",
-            4 => $"여기서 {rank} 한 장만 주면 좋겠네.",
-            _ => $"다음 카드 {rank}에 한 표."
+            0 => $"{target} 한 장만 더 보고 싶은데.",
+            1 => $"{target} 한 장만 나왔으면 좋겠다.",
+            _ => $"딜러님, {target} 한 장만 부탁해요."
         };
     }
 

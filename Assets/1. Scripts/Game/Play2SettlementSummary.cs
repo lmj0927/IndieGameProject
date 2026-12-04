@@ -5,8 +5,14 @@ using Poker.Foundation;
 
 internal static class Play2SettlementSummary
 {
+    internal static string AccusationLine(Func<int, string> name, int accuser, int target, bool hit) =>
+        hit ? $"{name(accuser)} → {name(target)}   고발 적중" : $"{name(accuser)}의 고발 실패";
+
+    internal static bool HasShowdownCards(HoldemSeatPacket seat) =>
+        seat.dealtIn && seat.status != (int)HoldemSeatStatus.Folded && seat.visibleCards?.Length == 2;
+
     internal static bool IsPublicHand(HoldemSeatPacket seat) =>
-        seat.status != (int)HoldemSeatStatus.Folded && seat.visibleCards?.Length == 2 && seat.revealedBestCards?.Length == 5;
+        HasShowdownCards(seat) && seat.revealedBestCards?.Length == 5;
 
     internal sealed class ShowdownAward
     {
@@ -43,7 +49,7 @@ internal static class Play2SettlementSummary
     internal static int[] RevealOrder(HoldemRoomPacket packet)
     {
         var game = packet.game;
-        var eligible = game.seats.Where(IsPublicHand).Select(seat => seat.seat).ToArray();
+        var eligible = game.seats.Where(HasShowdownCards).Select(seat => seat.seat).ToArray();
         var river = packet.history?.entries?.Where(entry => entry != null && entry.hasAction
             && entry.street == (int)HoldemStreet.River && eligible.Contains(entry.seat)).ToArray();
         var aggressor = river?.LastOrDefault(entry => entry.action == (int)BettingActionKind.BetTo

@@ -26,6 +26,7 @@ public sealed class Play2Title : MonoBehaviour
     {
         session = Play2RoomSession.GetOrCreate();
         Play2AudioVideoSettings.Restore();
+        Play2AudioVideoSettings.FitLaunchWindow(this);
 
         var root = GetComponent<UIDocument>().rootVisualElement;
         root.pickingMode = PickingMode.Ignore;

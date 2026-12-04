@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Poker.Foundation;
 
 namespace Poker.Application
@@ -251,12 +252,19 @@ namespace Poker.Application
             System.Collections.Generic.IReadOnlyList<HoldemOwnCardChange> ownHandCardChanges = null,
             HoldemProgressClock progressClock = null, HoldemEliminatedSpeechView eliminatedSpeech = null,
             HoldemChatLog chat = null, HoldemTurnAccusationNotice turnAccusation = null,
-            HoldemDealerSelectionFeedback[] dealerSelections = null)
+            HoldemDealerSelectionFeedback[] dealerSelections = null,
+            int rabbitCardCount = 0, Card[] rabbitCards = null, int[][] foldedCards = null)
         { SessionId = sessionId; Revision = revision; ViewerSeat = viewer; Paused = paused;
             members = ownedMembers; Game = game; LastAction = lastAction; streetActions = ownedStreetActions;
             OwnUtterances = ownUtterances; Rules = rules; History = history; PublicUtterances = publicUtterances;
             MatchNumber = matchNumber; RematchSupported = rematchSupported; OwnCardChange = ownCardChange; ProgressClock = progressClock;
             EliminatedSpeech = eliminatedSpeech; Chat = chat; TurnAccusation = turnAccusation;
+            RabbitCardCount = rabbitCardCount;
+            RabbitCards = rabbitCards == null ? Array.Empty<Card>() : (Card[])rabbitCards.Clone();
+            var cardCopies = new int[foldedCards?.Length ?? 0][];
+            for (int i = 0; i < cardCopies.Length; i++)
+                if (foldedCards[i] != null) cardCopies[i] = (int[])foldedCards[i].Clone();
+            FoldedCards = cardCopies;
             this.dealerSelections = dealerSelections == null ? Array.Empty<HoldemDealerSelectionFeedback>()
                 : (HoldemDealerSelectionFeedback[])dealerSelections.Clone();
             this.ownHandCardChanges = new HoldemOwnCardChange[ownHandCardChanges?.Count ?? 0];
@@ -271,6 +279,9 @@ namespace Poker.Application
         public HoldemPublicUtterances PublicUtterances { get; }
         public HoldemEliminatedSpeechView EliminatedSpeech { get; }
         public HoldemChatLog Chat { get; }
+        public int RabbitCardCount { get; }
+        public IReadOnlyList<Card> RabbitCards { get; }
+        public IReadOnlyList<int[]> FoldedCards { get; }
         public HoldemTurnAccusationNotice TurnAccusation { get; }
         public int DealerSelectionCount => dealerSelections.Length;
         public HoldemDealerSelectionFeedback GetDealerSelection(int index) => dealerSelections[index];

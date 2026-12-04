@@ -113,16 +113,17 @@ internal sealed class Play2AllInPosture
         modified = false;
     }
 
-    internal void Animate(bool firstPerson, bool pushing = false)
+    internal void Animate(bool firstPerson, bool pushing = false, bool accusing = false)
     {
-        progress = Mathf.MoveTowards(progress, AllIn && !pushing ? 1f : 0f, Time.deltaTime / .68f);
+        bool stand = accusing || AllIn && !pushing;
+        progress = Mathf.MoveTowards(progress, stand ? 1f : 0f, Time.deltaTime / .68f);
         Rise = 0f;
         if (firstPerson || !hips.gameObject.activeInHierarchy) return;
         if (hasStandClip)
         {
             // Unity resets animator parameters when a hidden seat becomes visible again.
             if (!animator.GetBool(AtTable)) animator.SetBool(AtTable, true);
-            bool standingAtTable = AllIn && !pushing;
+            bool standingAtTable = stand;
             Vector3 feet = (leftFoot.position + rightFoot.position) * .5f;
             if (standingAtTable && !standCycle)
             {

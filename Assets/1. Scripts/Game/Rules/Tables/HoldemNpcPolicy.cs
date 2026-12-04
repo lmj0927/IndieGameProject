@@ -15,7 +15,7 @@ namespace Poker.Application
     public sealed class HoldemNpcPolicy : IHoldemOpponentPolicy
     {
         private readonly int samples;
-        private readonly double valueEdge, callMargin;
+        private readonly double valueEdge, callMargin, shovePremium;
         private readonly int bluffChance;
         private readonly decimal betFraction;
 
@@ -25,11 +25,11 @@ namespace Poker.Application
         {
             if (samples < 1 || samples > 512) throw new ArgumentOutOfRangeException(nameof(samples));
             this.samples = samples;
-            (valueEdge, callMargin, bluffChance, betFraction) = style switch
+            (valueEdge, callMargin, bluffChance, betFraction, shovePremium) = style switch
             {
-                PracticeStyle.Pressure => (.10, .08, 9, .75m),
-                PracticeStyle.Selective => (.23, .04, 3, .60m),
-                PracticeStyle.Balanced => (.16, .10, 5, .50m),
+                PracticeStyle.Pressure => (.10, .08, 9, .75m, .05),
+                PracticeStyle.Selective => (.23, .04, 3, .60m, .13),
+                PracticeStyle.Balanced => (.16, .10, 5, .50m, .08),
                 _ => throw new ArgumentOutOfRangeException(nameof(style))
             };
         }
@@ -40,8 +40,23 @@ namespace Poker.Application
             if (random == null) throw new ArgumentNullException(nameof(random));
             LegalBettingActions legal = view.LegalActions;
             if (legal == null) throw new InvalidOperationException("The opponent is not the current actor.");
-            double equity = EstimateEquity(view, random, samples);
             double odds = legal.CanCall ? legal.CallAmount / ((double)view.PotAmount + legal.CallAmount) : 0;
+            if (legal.CanCall && legal.CanFold && FacingShove(view))
+            {
+                double risk = legal.CallAmount / ((double)view.OwnCommitted + view.OwnStack);
+                // Chips above our total stake belong to other pots and cannot justify our call.
+                double cap = (double)view.OwnCommitted + legal.CallAmount;
+                double contested = 0;
+                for (int i = 0; i < view.SeatCount; i++) contested += Math.Min(view.GetSeatAt(i).Committed, cap);
+                odds = legal.CallAmount / (contested + legal.CallAmount);
+                if (risk > .15)
+                {
+                    double premium = shovePremium * ((risk - .15) / .85);
+                    double shoveEquity = EstimateEquity(view, random, Math.Max(samples, 96));
+                    return shoveEquity >= odds + premium ? BettingAction.Call() : BettingAction.Fold();
+                }
+            }
+            double equity = EstimateEquity(view, random, samples);
             int roll = Next(random, 100);
             int contenders = CountOpponents(view) + 1;
             bool facingLargeRaise = legal.CanCall && view.OwnStreetContribution > 0 && odds >= .25;
@@ -116,6 +131,22 @@ namespace Poker.Application
                 if (!seat.IsViewer && seat.WasDealtIn && seat.Status != HoldemSeatStatus.Folded) count++;
             }
             return count;
+        }
+
+        private static bool FacingShove(HoldemSnapshot view)
+        {
+            long highest = 0;
+            bool shove = false;
+            for (int i = 0; i < view.SeatCount; i++)
+            {
+                var seat = view.GetSeatAt(i);
+                if (seat.IsViewer || !seat.WasDealtIn || seat.Status == HoldemSeatStatus.Folded
+                    || seat.StreetContribution < highest) continue;
+                if (seat.StreetContribution > highest) shove = false;
+                highest = seat.StreetContribution;
+                shove |= seat.Status == HoldemSeatStatus.AllIn;
+            }
+            return highest > 0 && shove;
         }
 
         private static int Next(IRandomSource random, int bound)

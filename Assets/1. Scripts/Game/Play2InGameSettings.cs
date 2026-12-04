@@ -5,9 +5,9 @@ using UnityEngine;
 internal static class Play2AudioVideoSettings
 {
     private const string VolumeKey = "Play2.MasterVolume";
-    private const string FullscreenKey = "Play2.Fullscreen";
-
 #if UNITY_STANDALONE && !UNITY_EDITOR
+    private static bool launchWindowConfigured;
+
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
     private static void SetFrameRateOnLaunch()
     {
@@ -21,8 +21,34 @@ internal static class Play2AudioVideoSettings
     internal static void Restore()
     {
         AudioListener.volume = Mathf.Clamp01(PlayerPrefs.GetFloat(VolumeKey, 1f));
-        if (PlayerPrefs.HasKey(FullscreenKey)) Screen.fullScreen = PlayerPrefs.GetInt(FullscreenKey) == 1;
     }
+
+    internal static void FitLaunchWindow(MonoBehaviour owner)
+    {
+#if UNITY_STANDALONE && !UNITY_EDITOR
+        if (launchWindowConfigured || Application.isBatchMode) return;
+        launchWindowConfigured = true;
+        foreach (var arg in Environment.GetCommandLineArgs())
+            if (arg is "-screen-width" or "-screen-height" or "-screen-fullscreen") return;
+        owner.StartCoroutine(FitWindow());
+#endif
+    }
+
+#if UNITY_STANDALONE && !UNITY_EDITOR
+    private static System.Collections.IEnumerator FitWindow()
+    {
+        yield return null;
+        var display = Screen.mainWindowDisplayInfo;
+        var area = display.workArea;
+        if (area.width <= 0 || area.height <= 0) yield break;
+        // Screen dimensions refer to content. Leave room for the system title bar and edges.
+        int margin = Mathf.Max(6, area.width / 240);
+        int frameHeight = Mathf.Max(42, area.height / 25);
+        Screen.SetResolution(area.width - 2 * margin, area.height - frameHeight, FullScreenMode.Windowed);
+        yield return null;
+        yield return Screen.MoveMainWindowTo(display, new Vector2Int(area.xMin + margin, area.yMin + 3));
+    }
+#endif
 
     internal static void SetVolume(float value)
     {
@@ -33,10 +59,9 @@ internal static class Play2AudioVideoSettings
     internal static void SetFullscreen(bool value)
     {
         Screen.fullScreen = value;
-        PlayerPrefs.SetInt(FullscreenKey, value ? 1 : 0);
     }
 
-    internal static bool Fullscreen => PlayerPrefs.GetInt(FullscreenKey, Screen.fullScreen ? 1 : 0) == 1;
+    internal static bool Fullscreen => Screen.fullScreen;
 }
 
 internal sealed class Play2InGameSettings

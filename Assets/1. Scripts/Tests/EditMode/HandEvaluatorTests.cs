@@ -6,6 +6,27 @@ namespace Poker.Foundation.Tests
 {
     public class HandEvaluatorTests
     {
+        [TestCase(Rank.Ace, Rank.Ace, false, 5)]
+        [TestCase(Rank.King, Rank.King, false, 5)]
+        [TestCase(Rank.Queen, Rank.Queen, false, 5)]
+        [TestCase(Rank.Jack, Rank.Jack, false, 5)]
+        [TestCase(Rank.Ace, Rank.King, true, 5)]
+        [TestCase(Rank.Ace, Rank.King, false, 4)]
+        [TestCase(Rank.King, Rank.Queen, false, 4)]
+        [TestCase(Rank.Ace, Rank.Five, true, 4)]
+        [TestCase(Rank.Two, Rank.Two, false, 2)]
+        [TestCase(Rank.King, Rank.Six, true, 3)]
+        [TestCase(Rank.King, Rank.Five, true, 3)]
+        [TestCase(Rank.Ace, Rank.Seven, false, 3)]
+        [TestCase(Rank.Seven, Rank.Two, false, 0)]
+        public void StartingHandStarsReflectFourPlayerEquity(Rank high, Rank low, bool suited, int stars)
+        {
+            var first = new Card(high, Suit.Clubs);
+            var second = new Card(low, suited ? Suit.Clubs : Suit.Hearts);
+            Assert.That(HoldemStartingHandStrength.Stars(first, second), Is.EqualTo(stars));
+            Assert.That(HoldemStartingHandStrength.Stars(second, first), Is.EqualTo(stars));
+        }
+
         [TestCase("As Jd 9h 6c 3s", HandCategory.HighCard, 14, 11, 9, 6, 3)]
         [TestCase("As Ad 9h 6c 3s", HandCategory.OnePair, 14, 9, 6, 3, 0)]
         [TestCase("As Ad 9h 9c 3s", HandCategory.TwoPair, 14, 9, 3, 0, 0)]

@@ -10,6 +10,11 @@ internal sealed partial class Play2TableHud
     private static readonly Color PaperInk = Play2UGui.Hex("241E15");
     private static readonly Color ResultInk = Play2UGui.Hex("173226");
     private static readonly Color PaperRed = Play2UGui.Hex("9C2922");
+    private readonly Play2ActionButton[] wagerTargets = new Play2ActionButton[3];
+    private readonly UnityEngine.UI.RawImage[] wagerFaces = new UnityEngine.UI.RawImage[3];
+    private readonly UnityEngine.UI.Outline[] wagerOutlines = new UnityEngine.UI.Outline[3];
+    private readonly int[] wagerSeats = new int[3];
+    private RectTransform wagerAimRow;
 
     private static RectTransform MakePicker(string name, RectTransform root, TMP_FontAsset font, out TextMeshProUGUI hand)
     {
@@ -63,6 +68,7 @@ internal sealed partial class Play2TableHud
         var amount = Play2UGui.Text("Chips", body, "", new Vector2(100, 53), new Vector2(135, 38), 30,
             Play2UGui.Cream, font, style: FontStyles.Bold);
         Play2HudArt.Fit(amount, 15);
+        BuildWagerTargets(body, font);
         var adjustments = Play2UGui.Fill("Adjustments", body);
         Play2HudArt.Button("Decrease", adjustments, "−", new Vector2(-153, 10), new Vector2(36, 39), "ActionRow", Play2UGui.Cream, font, () => StepBet(-1));
         Play2HudArt.Button("Increase", adjustments, "+", new Vector2(153, 10), new Vector2(36, 39), "ActionRow", Play2UGui.Cream, font, () => StepBet(1));
@@ -101,6 +107,63 @@ internal sealed partial class Play2TableHud
     }
 
 
+
+    private void BuildWagerTargets(RectTransform body, TMP_FontAsset font)
+    {
+        wagerAimRow = Play2UGui.Rect("Bet Aim Choices", body, new Vector2(8, 52), new Vector2(93, 29));
+        Play2UGui.Text("Aim Hint", wagerAimRow, "던질 상대", new Vector2(0, 23), new Vector2(94, 16), 11,
+            Play2HudArt.MarketMuted, font);
+        for (int i = 0; i < wagerTargets.Length; i++)
+        {
+            int slot = i;
+            var choice = Play2HudArt.Plate("Target Face " + (i + 1), wagerAimRow, new Vector2((i - 1) * 31, 0),
+                new Vector2(28, 28), "MarketButton");
+            var button = (Play2ActionButton)Play2HudArt.Clickable(choice, () =>
+            {
+                if (!sizing.gameObject.activeSelf || !acting || wagerSeats[slot] == 0) return;
+                table.ToggleChipAim(wagerSeats[slot]);
+                RefreshWagerTargets();
+            });
+            var rim = AddMarketEdge(choice);
+            rim.effectDistance = new Vector2(1.5f, -1.5f);
+            var face = Play2UGui.Rect("Face", choice, Vector2.zero, new Vector2(22, 22))
+                .gameObject.AddComponent<UnityEngine.UI.RawImage>();
+            face.raycastTarget = false;
+            wagerTargets[i] = button;
+            wagerFaces[i] = face;
+            wagerOutlines[i] = rim;
+        }
+        wagerAimRow.gameObject.SetActive(false);
+    }
+
+    private void RefreshWagerTargets()
+    {
+        if (betAmount >= WholeStack)
+        {
+            wagerAimRow.gameObject.SetActive(false);
+            return;
+        }
+        int viewerSeat = packet.viewerSeat;
+        var candidates = packet.members
+            .Where(member => member.connected && member.seat != viewerSeat
+                && packet.game.seats.Any(seat => seat.seat == member.seat && seat.dealtIn))
+            .OrderBy(member => (member.seat - viewerSeat + 4) % 4).ToArray();
+        wagerAimRow.gameObject.SetActive(candidates.Length > 0);
+        for (int i = 0; i < wagerTargets.Length; i++)
+        {
+            int seat = i < candidates.Length ? candidates[i].seat : 0;
+            wagerSeats[i] = seat;
+            wagerTargets[i].gameObject.SetActive(seat > 0);
+            if (seat == 0) continue;
+            wagerTargets[i].Intent = $"{packet.game.handId}:{packet.game.version}:{seat}";
+            var color = Play2HudArt.SeatNameColor(seat);
+            var rim = wagerOutlines[i];
+            rim.enabled = seat == table.ChipAimSeat;
+            rim.effectColor = color;
+            wagerTargets[i].targetGraphic.color = rim.enabled ? Play2UGui.Hex("665A43") : Play2UGui.Hex("36433AF8");
+            Play2HudArt.SetSeatPortrait(wagerFaces[i], seat);
+        }
+    }
 
     private (RectTransform panel, TextMeshProUGUI hand, UnityEngine.UI.Image[] plates, TextMeshProUGUI[] names)
         BuildAccusationPicker(RectTransform parent, TMP_FontAsset font)

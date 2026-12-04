@@ -24,7 +24,11 @@ internal sealed class Play2HandGuide
 
     private readonly TextMeshProUGUI summary, cards, wallet, result;
     private readonly RectTransform walletDivider;
+    private readonly UnityEngine.UI.Outline activeTurn;
     private readonly RectTransform panel, legend, overlay;
+    private readonly RectTransform startingStrength, strengthInfo;
+    private readonly TextMeshProUGUI strengthTitle, strengthEquity, strengthReason;
+    private readonly UnityEngine.UI.RawImage[] startingStars = new UnityEngine.UI.RawImage[5];
     private bool expanded, actionPickerOpen, village;
     internal RectTransform HelpButton { get; }
     internal bool IsOpen => expanded && !actionPickerOpen;
@@ -39,6 +43,10 @@ internal sealed class Play2HandGuide
         panel.anchorMin = panel.anchorMax = new Vector2(.33f, 0);
         panel.GetComponent<UnityEngine.UI.Image>().color = Play2UGui.Hex("10191CBF");
         panel.SetAsFirstSibling();
+        activeTurn = panel.gameObject.AddComponent<UnityEngine.UI.Outline>();
+        activeTurn.effectColor = Play2HudArt.MarketAccent;
+        activeTurn.effectDistance = new Vector2(1.5f, -1.5f);
+        activeTurn.enabled = false;
         Play2HudArt.Clickable(panel, Toggle);
         summary = Play2UGui.Text("Current Rank", panel, "", new Vector2(0, 18), new Vector2(182, 32), 23,
             Play2UGui.Gold, font, style: FontStyles.Bold);
@@ -49,11 +57,37 @@ internal sealed class Play2HandGuide
         wallet.textWrappingMode = TextWrappingModes.NoWrap;
         Play2HudArt.Fit(wallet, 13);
         walletDivider = Play2UGui.Panel("Wallet Divider", panel, Vector2.zero, new Vector2(1, 21),
-            Play2UGui.Hex("C6B58F"));
+            Play2HudArt.MarketEdge);
         result = Play2UGui.Text("Your Result", panel, "", new Vector2(0, -17), new Vector2(212, 20), 15,
-            Play2HudArt.MarketBrown, font, style: FontStyles.Bold);
+            Play2HudArt.MarketAccent, font, style: FontStyles.Bold);
         result.textWrappingMode = TextWrappingModes.NoWrap;
         Play2HudArt.Fit(result, 12);
+        startingStrength = Play2HudArt.Plate("Starting Hand Strength", panel, Vector2.zero, new Vector2(82, 25), "MarketButton");
+        Play2HudArt.Clickable(startingStrength, ToggleStrengthInfo);
+        var strengthEdge = startingStrength.gameObject.AddComponent<UnityEngine.UI.Outline>();
+        strengthEdge.effectColor = Play2UGui.Hex("777457BD");
+        strengthEdge.effectDistance = new Vector2(.8f, -.8f);
+        var helpDot = Play2HudArt.Plate("Rating help", startingStrength, new Vector2(30, 0), new Vector2(15, 15), "MarketMoss");
+        Play2UGui.Text("Question mark", helpDot, "?", Vector2.zero, helpDot.sizeDelta, 13,
+            Play2HudArt.MarketAccent, font, style: FontStyles.Bold);
+        var starIcon = Resources.Load<Texture2D>("TablePresentation/StartingStar");
+        for (int i = 0; i < startingStars.Length; i++)
+        {
+            var icon = Play2UGui.Rect("Strength Star " + (i + 1), startingStrength,
+                new Vector2(-30 + i * 12, 0), new Vector2(11, 11));
+            startingStars[i] = icon.gameObject.AddComponent<UnityEngine.UI.RawImage>();
+            startingStars[i].texture = starIcon;
+            startingStars[i].raycastTarget = false;
+        }
+        startingStrength.gameObject.SetActive(false);
+        strengthInfo = Play2HudArt.Plate("Starting Hand Explanation", panel, Vector2.zero, new Vector2(270, 96), "MarketPanel");
+        strengthTitle = Play2UGui.Text("Rating", strengthInfo, "", new Vector2(0, 28), new Vector2(244, 22), 16,
+            Play2HudArt.MarketAccent, font, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        strengthEquity = Play2UGui.Text("Pot equity", strengthInfo, "", new Vector2(0, 7), new Vector2(244, 20), 13,
+            Play2HudArt.MarketInk, font, TextAlignmentOptions.MidlineLeft);
+        strengthReason = Play2UGui.Text("Explanation", strengthInfo, "", new Vector2(0, -21), new Vector2(244, 30), 13,
+            Play2HudArt.MarketInk, font, TextAlignmentOptions.MidlineLeft);
+        strengthInfo.gameObject.SetActive(false);
         var help = Play2HudArt.Button("Hand Help", parent, "족보 ?", new Vector2(-131, -32), new Vector2(80, 34),
             "PlayingBadge", Play2UGui.Cream, font, Toggle, 16);
         HelpButton = help.GetComponent<RectTransform>();
@@ -113,12 +147,33 @@ internal sealed class Play2HandGuide
 
     internal void Toggle()
     {
+        CloseStrengthInfo();
         expanded = !expanded;
         UpdateLayout();
     }
 
-    internal void Close() { expanded = false; UpdateLayout(); }
-    internal void SetActionPickerOpen(bool value) { actionPickerOpen = value; UpdateLayout(); }
+    internal void Close()
+    {
+        CloseStrengthInfo();
+        expanded = false;
+        UpdateLayout();
+    }
+
+    internal void SetActionPickerOpen(bool value)
+    {
+        if (value) CloseStrengthInfo();
+        actionPickerOpen = value;
+        UpdateLayout();
+    }
+
+    private void ToggleStrengthInfo() => strengthInfo.gameObject.SetActive(!strengthInfo.gameObject.activeSelf);
+
+    internal bool CloseStrengthInfo()
+    {
+        if (!strengthInfo.gameObject.activeSelf) return false;
+        strengthInfo.gameObject.SetActive(false);
+        return true;
+    }
     internal string CurrentRank => summary.text;
 
     internal void SetVillageTheme(bool value)
@@ -127,16 +182,15 @@ internal sealed class Play2HandGuide
         Play2HudArt.Apply(panel.GetComponent<UnityEngine.UI.Image>(), village ? "MarketSeat" : "PlayingBadge");
         if (!village) panel.GetComponent<UnityEngine.UI.Image>().color = Play2UGui.Hex("10191CBF");
         panel.anchorMin = panel.anchorMax = new Vector2(village ? .22f : .33f, 0);
-        panel.sizeDelta = village ? new Vector2(230, 68) : new Vector2(202, 85);
-        panel.anchoredPosition = new Vector2(0, village ? 54 : 56);
-        summary.rectTransform.sizeDelta = village ? new Vector2(98, 31) : new Vector2(182, 32);
-        summary.rectTransform.anchoredPosition = village ? new Vector2(-54, 0) : new Vector2(0, 18);
         summary.alignment = village ? TextAlignmentOptions.MidlineLeft : TextAlignmentOptions.Center;
-        summary.color = village ? Play2HudArt.MarketMuted : Play2UGui.Gold;
+        summary.color = village ? Play2HudArt.MarketInk : Play2UGui.Gold;
         wallet.gameObject.SetActive(village);
         walletDivider.gameObject.SetActive(village);
         result.gameObject.SetActive(false);
+        LayoutHandSummary();
     }
+
+    internal void HighlightTurn(bool acting) => activeTurn.enabled = acting;
 
     internal void PresentWallet(long chips, string playerState)
     {
@@ -145,10 +199,41 @@ internal sealed class Play2HandGuide
         bool hasStatus = !string.IsNullOrEmpty(playerState);
         result.gameObject.SetActive(hasStatus);
         result.text = playerState;
-        float y = hasStatus ? 8 : 0;
-        summary.rectTransform.anchoredPosition = new Vector2(-54, y);
-        walletDivider.anchoredPosition = new Vector2(1, y);
-        wallet.rectTransform.anchoredPosition = new Vector2(53, y);
+        LayoutHandSummary();
+    }
+
+    private void LayoutHandSummary()
+    {
+        bool rated = startingStrength.gameObject.activeSelf;
+        if (!village)
+        {
+            panel.sizeDelta = new Vector2(rated ? 282 : 202, 85);
+            panel.anchoredPosition = new Vector2(0, 56);
+            summary.rectTransform.sizeDelta = new Vector2(rated ? 155 : 182, 32);
+            summary.rectTransform.anchoredPosition = new Vector2(rated ? -43 : 0, 18);
+            startingStrength.anchoredPosition = new Vector2(87, 18);
+            strengthInfo.anchoredPosition = new Vector2(42, 92);
+            return;
+        }
+
+        float added = rated ? 86 : 0;
+        float y = result.gameObject.activeSelf ? 8 : 0;
+        panel.sizeDelta = new Vector2(230 + added, 55);
+        panel.anchoredPosition = new Vector2(added / 2, 43);
+        summary.rectTransform.sizeDelta = new Vector2(98, 31);
+        summary.rectTransform.anchoredPosition = new Vector2(-54 - added / 2, y);
+        startingStrength.anchoredPosition = new Vector2(0, y);
+        strengthInfo.anchoredPosition = new Vector2(0, 73);
+        walletDivider.anchoredPosition = new Vector2(1 + added / 2, y);
+        wallet.rectTransform.anchoredPosition = new Vector2(53 + added / 2, y);
+    }
+
+    private void ShowStartingStrength(bool show)
+    {
+        if (!show) CloseStrengthInfo();
+        if (startingStrength.gameObject.activeSelf == show) return;
+        startingStrength.gameObject.SetActive(show);
+        LayoutHandSummary();
     }
 
     private void UpdateLayout()
@@ -157,12 +242,14 @@ internal sealed class Play2HandGuide
         if (IsOpen) overlay.SetAsLastSibling();
     }
 
-    internal void Present(HoldemRoomPacket packet, bool dealing, bool portrait = false)
+    internal void Present(HoldemRoomPacket packet, bool dealing, bool portrait = false, int[] shownBoard = null)
     {
         var game = packet.game;
-        panel.gameObject.SetActive(!portrait && !(dealing && game.board.Length == 0 && !game.hasResult));
+        panel.gameObject.SetActive(!portrait && !(shownBoard == null && dealing && game.board.Length == 0 && !game.hasResult));
+        if (game.hasResult || game.board.Length > 0 || portrait || dealing) ShowStartingStrength(false);
         if (handId != game.handId)
         {
+            CloseStrengthInfo();
             handId = game.handId;
             holeCards = board = Array.Empty<int>();
             ShowRank(-1, "카드 배분 대기", "");
@@ -172,23 +259,30 @@ internal sealed class Play2HandGuide
         if (viewer?.status == (int)HoldemSeatStatus.Folded || (viewer?.status == (int)HoldemSeatStatus.Busted
             && !Play2SettlementSummary.IsPublicHand(viewer)))
         {
+            ShowStartingStrength(false);
             string label = viewer.status == (int)HoldemSeatStatus.Folded ? "폴드" : "탈락";
             ShowRank(-1, label, "대화는 계속할 수 있습니다.");
             holeCards = board = Array.Empty<int>();
             return;
         }
-        if (dealing) return;
+        if (dealing && shownBoard == null) return;
         var myCards = viewer?.dealtIn == true ? viewer.visibleCards : null;
         if (myCards?.Length != 2)
         {
+            ShowStartingStrength(false);
             string label = viewer?.dealtIn == true ? "카드 배분 대기" : "이번 판 내 카드 없음";
             if (summary.text != label) ShowRank(-1, label, "");
             holeCards = board = Array.Empty<int>();
             return;
         }
-        if (holeCards.SequenceEqual(myCards) && board.SequenceEqual(game.board)) return;
+        var visible = shownBoard ?? game.board;
+        bool preflop = !game.hasResult && !portrait && !dealing && game.board.Length == 0;
+        bool newRating = preflop && (!startingStrength.gameObject.activeSelf || !holeCards.SequenceEqual(myCards));
+        ShowStartingStrength(preflop);
+        if (newRating) RateStartingHand(PokerCard.FromId(myCards[0]), PokerCard.FromId(myCards[1]));
+        if (holeCards.SequenceEqual(myCards) && board.SequenceEqual(visible)) return;
         holeCards = myCards;
-        board = game.board;
+        board = visible;
 
         if (board.Length >= 3)
         {
@@ -202,13 +296,57 @@ internal sealed class Play2HandGuide
             return;
         }
 
-        var groups = myCards.Concat(board).Select(PokerCard.FromId).GroupBy(card => (int)card.Rank)
+        var (partialIndex, primary, secondary) = PartialRank(myCards, board);
+        ShowRank(partialIndex, RankName(partialIndex, primary, secondary),
+            $"현재 보이는 카드 {myCards.Length + board.Length}장");
+    }
+
+    private void RateStartingHand(PokerCard first, PokerCard second)
+    {
+        int stars = HoldemStartingHandStrength.Stars(first, second);
+        for (int i = 0; i < startingStars.Length; i++)
+            startingStars[i].color = i < stars ? Play2HudArt.MarketAccent : Play2UGui.Hex("566259");
+
+        strengthTitle.text = $"{CardText(first)}  {CardText(second)}   /   별 {stars}개";
+        float equity = HoldemStartingHandStrength.FourPlayerEquity(first, second) / 100f;
+        strengthEquity.text = $"상대 3명 무작위 기준  /  팟 지분 약 {equity:0.0}%";
+        int high = Mathf.Max((int)first.Rank, (int)second.Rank);
+        int low = Mathf.Min((int)first.Rank, (int)second.Rank);
+        bool suited = first.Suit == second.Suit;
+        strengthReason.text = (high == low, suited, high - low <= 2) switch
+        {
+            (true, _, _) when high >= (int)Rank.Jack => "높은 카드 두 장으로 이미 원페어를 만들었어요.",
+            (true, _, _) => "원페어로 시작해요. 공용 카드에 같은 숫자가 뜨면 트리플이에요.",
+            (_, true, true) => "무늬가 같고 숫자도 가까워 플러시나 스트레이트를 노릴 수 있어요.",
+            (_, true, _) when high == (int)Rank.Ace && low <= 5 =>
+                "플러시를 노릴 수 있어요. A를 1처럼 쓰는 스트레이트도 가능해요.",
+            (_, true, _) when stars <= 1 => "플러시는 가능해요. 카드 숫자 간격이 커서 이어지기 어려워요.",
+            (_, true, _) => "두 카드의 무늬가 같아서 플러시를 노릴 수 있어요.",
+            (_, false, _) when low >= (int)Rank.Ten => "두 카드가 모두 높아서 높은 페어를 만들기 좋아요.",
+            (_, false, true) when stars > 0 => "숫자가 가까워 스트레이트를 노릴 수 있어요.",
+            (_, false, _) when high >= (int)Rank.Jack =>
+                $"{RankText(high)}가 높은 카드예요. 두 장이 함께 이어지는 족보는 적어요.",
+            _ => "카드가 낮고 무늬가 달라요. 공용 카드의 도움이 많이 필요해요."
+        };
+    }
+
+    internal static string VisibleRank(int[] holes, int[] visibleBoard)
+    {
+        if (visibleBoard.Length >= 3)
+            return Play2SettlementSummary.HandName(HoldemBestHand.EvaluateValue(
+                visibleBoard.Select(PokerCard.FromId).ToArray(), holes.Select(PokerCard.FromId).ToArray()));
+        var (index, primary, secondary) = PartialRank(holes, visibleBoard);
+        return RankName(index, primary, secondary);
+    }
+
+    private static (int index, int primary, int secondary) PartialRank(int[] holes, int[] visibleBoard)
+    {
+        var groups = holes.Concat(visibleBoard).Select(PokerCard.FromId).GroupBy(card => (int)card.Rank)
             .OrderByDescending(group => group.Count()).ThenByDescending(group => group.Key).ToArray();
         int count = groups[0].Count();
         bool twoPairs = count == 2 && groups.Length > 1 && groups[1].Count() == 2;
         int partialIndex = count == 4 ? 2 : count == 3 ? 6 : twoPairs ? 7 : count == 2 ? 8 : 9;
-        ShowRank(partialIndex, RankName(partialIndex, groups[0].Key, twoPairs ? groups[1].Key : 0),
-            $"현재 보이는 카드 {myCards.Length + board.Length}장");
+        return (partialIndex, groups[0].Key, twoPairs ? groups[1].Key : 0);
     }
 
     private void ShowRank(int index, string label, string detail)

@@ -117,6 +117,58 @@ namespace Poker.Foundation.Tests
             Assert.That(State.Result, Is.Not.Null);
         }
 
+        [TestCase(3, 0, 3)]
+        [TestCase(3, 1, 1)]
+        [TestCase(3, 2, 1)]
+        [TestCase(4, 1, 3)]
+        [TestCase(1, 2, 2)]
+        [TestCase(7, 1, 4)]
+        [TestCase(10, 0, 5)]
+        public void RabbitOnlyReadsTheNextScheduledDeal(int pattern, int completedGroups, int nextCount)
+        {
+            Create(pattern: pattern); Start();
+            for (int i = 0; i < completedGroups; i++) DealNext();
+            int officialCount = State.BoardCount;
+            DealNext();
+            int[] next = Enumerable.Range(officialCount, nextCount).Select(i => State.GetBoardCard(i).Id).ToArray();
+
+            Create(pattern: pattern); Start();
+            for (int i = 0; i < completedGroups; i++) DealNext();
+            while (State.Result == null) Act(fold: true);
+            var settled = HoldemRoomPacketMapper.Create(room.Read(peers[0])).game;
+            Assert.That(settled.rabbitCardCount, Is.EqualTo(nextCount));
+            Assert.That(settled.rabbitCards, Is.Empty);
+            Assert.That(room.RevealRabbit(peers[1], State.HandId), Is.EqualTo(HoldemRoomError.None));
+            foreach (Guid peer in peers)
+            {
+                var shown = HoldemRoomPacketMapper.Create(room.Read(peer)).game;
+                Assert.That(shown.rabbitCards, Is.EqualTo(next));
+                Assert.That(shown.board, Is.EqualTo(settled.board));
+                Assert.That(shown.result.pot, Is.EqualTo(settled.result.pot));
+                Assert.That(shown.version, Is.EqualTo(settled.version));
+            }
+
+            void DealNext()
+            {
+                EndBetting();
+                var turn = Read();
+                Assert.That(room.DealUnchanged(peers[0], turn.CreateUnchangedCommand(Guid.NewGuid())).Accepted, Is.True);
+                Resume();
+            }
+        }
+
+        [Test]
+        public void AFullBoardHasNoRabbitCards()
+        {
+            Create(pattern: 10); Start(); EndBetting();
+            Assert.That(room.DealUnchanged(peers[0], Read().CreateUnchangedCommand(Guid.NewGuid())).Accepted, Is.True);
+            Resume();
+            while (State.Result == null) Act(fold: true);
+            Assert.That(State.BoardCount, Is.EqualTo(5));
+            Assert.That(room.Read(peers[0]).RabbitCardCount, Is.Zero);
+            Assert.That(room.RevealRabbit(peers[1], State.HandId), Is.EqualTo(HoldemRoomError.CoreRejected));
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void DealerTurnPairsEachClosedBettingWindowWithoutConsumingTextOrChangingPoker(bool speak)

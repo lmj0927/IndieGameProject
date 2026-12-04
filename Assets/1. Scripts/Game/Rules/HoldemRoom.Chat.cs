@@ -51,7 +51,9 @@ namespace Poker.Application
                         return new HoldemRoomChatReceipt(speech.Error == HoldemRoomError.UtteranceRejected
                             ? HoldemRoomError.ChatRejected : speech.Error, HoldemChatError.DealerRequestRejected, request);
                 }
-                chat.Add(new HoldemChatEntry(++chatSequence, member.Seat, input.Text));
+                var game = ReadGameSnapshot(member);
+                chat.Add(new HoldemChatEntry(++chatSequence, member.Seat, input.Text,
+                    game?.HandNumber ?? 0, game?.Street));
                 if (chat.Count > RetainedChatEntries) chat.RemoveAt(0);
                 revision++;
                 var receipt = new HoldemRoomChatReceipt(HoldemRoomError.None, HoldemChatError.None, request);

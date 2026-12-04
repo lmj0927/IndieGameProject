@@ -86,7 +86,7 @@ internal sealed class Play2EmotionWheel : IDisposable
         Cursor.visible = false;
         direction = Vector2.zero;
         village = !Play2TableAtmosphere.DarkRoom;
-        pointer.GetComponent<UnityEngine.UI.Image>().color = village ? Play2HudArt.MarketBrown : Play2UGui.Cream;
+        pointer.GetComponent<UnityEngine.UI.Image>().color = village ? Play2HudArt.MarketAccent : Play2UGui.Cream;
         overlay.SetAsLastSibling();
         overlay.gameObject.SetActive(true);
         UpdateSelection(Vector2.zero);
@@ -103,8 +103,7 @@ internal sealed class Play2EmotionWheel : IDisposable
         selected = outside ? Mathf.FloorToInt((angle + sector * .5f) / sector) % labels.Length : -1;
         wheel.SetSelection(labels.Length, selected, village);
         for (int i = 0; i < labels.Length; i++)
-            labels[i].color = village ? i == selected ? Play2HudArt.MarketBrown : Play2HudArt.MarketInk
-                : i == selected ? Play2UGui.Dark : Play2UGui.Cream;
+            labels[i].color = i == selected ? Play2UGui.Dark : village ? Play2HudArt.MarketInk : Play2UGui.Cream;
         centerLabel.text = selected < 0 ? "이모트 선택" : Labels[selected];
         centerHint.text = selected < 0 ? "마우스를 움직이세요" : "휠 버튼을 떼면 재생";
     }

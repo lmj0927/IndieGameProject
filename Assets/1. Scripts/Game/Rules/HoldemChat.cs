@@ -43,15 +43,19 @@ namespace Poker.Application
     /// <summary>Public chat line. Contains no dealer-request marker by construction.</summary>
     public sealed class HoldemChatEntry
     {
-        public HoldemChatEntry(long sequence, SeatId speaker, string text)
+        public HoldemChatEntry(long sequence, SeatId speaker, string text, long handNumber = 0, HoldemStreet? street = null)
         {
             if (sequence < 1) throw new ArgumentOutOfRangeException(nameof(sequence));
             if (!speaker.IsValid) throw new ArgumentException("A speaker seat is required.", nameof(speaker));
             Sequence = sequence; Speaker = speaker; Text = text ?? throw new ArgumentNullException(nameof(text));
+            HandNumber = handNumber;
+            Street = street;
         }
         public long Sequence { get; }
         public SeatId Speaker { get; }
         public string Text { get; }
+        public long HandNumber { get; }
+        public HoldemStreet? Street { get; }
     }
 
     /// <summary>The most recent public chat lines, oldest first. Identical for every member.</summary>

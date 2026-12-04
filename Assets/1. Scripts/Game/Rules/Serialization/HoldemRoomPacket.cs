@@ -75,8 +75,8 @@ namespace Poker.Application
     [Serializable]
     public sealed class HoldemChatEntryPacket
     {
-        public long sequence;
-        public int seat;
+        public long sequence, handNumber;
+        public int seat, street;
         public string text;
     }
 
@@ -259,9 +259,10 @@ namespace Poker.Application
         public int street, settlementState, button, smallBlind, bigBlind, currentSeat, sessionWinner;
         public bool canContinue, isOver, revealPending, dealPending, hasLegal, hasResult, canAccuseOnTurn;
         public bool finalConversationPending;
+        public bool runoutHandsPublic;
         public string dealWindowId;
-        public int dealStreet, pendingBoardCount;
-        public int[] board;
+        public int dealStreet, pendingBoardCount, rabbitCardCount;
+        public int[] board, rabbitCards;
         public HoldemSeatPacket[] seats;
         public HoldemLegalPacket legal;
         public HoldemResultPacket result;
@@ -289,7 +290,7 @@ namespace Poker.Application
         public int finalPlace;
         public bool viewer, dealtIn, button, smallBlind, bigBlind, currentActor;
         public long stack, committed, streetContribution, awarded;
-        public int[] visibleCards, revealedBestCards;
+        public int[] visibleCards, revealedBestCards, shownFoldedCards;
     }
 
     [Serializable]
@@ -387,7 +388,7 @@ namespace Poker.Application
             if (round < 1 || round > packet.game.handNumber) throw new ArgumentException("Invalid match round.");
             return rules.ForRound(round);
         }
-        public const int ProtocolVersion = 1;
+        public const int ProtocolVersion = 2;
 
         public static HoldemProgressClock ReadProgressClock(HoldemRoomPacket packet)
         {
@@ -537,6 +538,11 @@ namespace Poker.Application
             if (source.Game != null)
             {
                 packet.game = Game(source.Game);
+                packet.game.rabbitCardCount = source.RabbitCardCount;
+                packet.game.rabbitCards = Cards(source.RabbitCards.Count, i => source.RabbitCards[i]);
+                foreach (var seat in packet.game.seats)
+                    if (seat.seat <= source.FoldedCards.Count && source.FoldedCards[seat.seat - 1] is int[] visible)
+                        seat.shownFoldedCards = (int[])visible.Clone();
                 packet.game.hasStreetActions = true;
                 packet.game.streetActions = new HoldemActionPacket[source.StreetActionCount];
                 for (int i = 0; i < source.StreetActionCount; i++) packet.game.streetActions[i] = Action(source.GetStreetAction(i));
@@ -547,7 +553,8 @@ namespace Poker.Application
                 var accusation = source.TurnAccusation;
                 packet.hasTurnAccusation = true;
                 packet.turnAccusation = new HoldemTurnAccusationPacket { handId = accusation.HandId.ToString("N"),
-                    street = (int)accusation.Street, accuser = accusation.Accuser.Value, target = accusation.Target.Value,
+                    street = (int)accusation.Street, accuser = accusation.Accuser.Value,
+                    target = accusation.Caught ? accusation.Target.Value : 0,
                     caught = accusation.Caught };
             }
             if (source.Chat != null)
@@ -560,7 +567,10 @@ namespace Poker.Application
                 {
                     var entry = chat.GetEntry(i);
                     packet.chat.entries[i] = new HoldemChatEntryPacket
-                    { sequence = entry.Sequence, seat = entry.Speaker.Value, text = entry.Text };
+                    {
+                        sequence = entry.Sequence, seat = entry.Speaker.Value, text = entry.Text,
+                        handNumber = entry.HandNumber, street = entry.Street.HasValue ? (int)entry.Street.Value : -1
+                    };
                 }
             }
             if (source.OwnUtterances != null)
@@ -631,7 +641,7 @@ namespace Poker.Application
                 button = source.ButtonSeat.Value, smallBlind = source.SmallBlindSeat.Value, bigBlind = source.BigBlindSeat.Value,
                 currentSeat = source.CurrentSeat?.Value ?? 0, sessionWinner = source.SessionWinnerSeat?.Value ?? 0,
                 canContinue = source.CanContinue, isOver = source.IsOver, revealPending = source.IsRevealPending,
-                finalConversationPending = source.IsFinalConversationPending,
+                finalConversationPending = source.IsFinalConversationPending, runoutHandsPublic = source.RunoutHandsPublic,
                 dealPending = source.IsDealPending, dealWindowId = source.PendingDeal?.WindowId.ToString("N") ?? "",
                 dealStreet = source.PendingDeal == null ? 0 : (int)source.PendingDeal.Street,
                 pendingBoardCount = source.PendingDeal?.CardCount ?? 0,
@@ -644,7 +654,7 @@ namespace Poker.Application
             {
                 var outcome = source.GetAccusationOutcome(i);
                 packet.accusationOutcomes[i] = new HoldemAccusationOutcomePacket { windowId = outcome.WindowId.ToString("N"),
-                    street = (int)outcome.Street, accuser = outcome.Accuser.Value, target = outcome.Target.Value,
+                    street = (int)outcome.Street, accuser = outcome.Accuser.Value, target = outcome.Hit ? outcome.Target.Value : 0,
                     hit = outcome.Hit, fine = outcome.Fine, potAward = outcome.PotAward };
             }
             if (source.FixedBetting != null)

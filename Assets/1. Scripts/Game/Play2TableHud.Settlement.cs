@@ -10,7 +10,9 @@ internal sealed partial class Play2TableHud
 {
     private sealed class SettlementCard
     {
-        private readonly RectTransform card, content, tableFooter;
+        private readonly RectTransform card, content, tableFooter, resultViewport, resultRail;
+        private readonly Transform tableRoot;
+        private readonly RectTransform foldOptions;
         private readonly TMP_FontAsset font;
         private readonly TextMeshProUGUI title, reason, heading;
         private readonly Button next, review, rematchReady, inspect;
@@ -23,17 +25,22 @@ internal sealed partial class Play2TableHud
         private const string NoAccusation = "이번 판에는 고발이 없었어요";
         private string handId;
         private bool viewingTable;
+        internal bool ViewingTable => viewingTable && tableFooter.gameObject.activeSelf;
         private bool hadResult, hadOddChips;
         private const float PracticeReadSeconds = 4f;
+        private const float PracticeRevealSeconds = 8f;
         private float practiceSeconds;
         private bool autoAdvance, reviewHeld, offerSpectating;
         private string practiceAction;
         private int shownSeconds;
 
         internal SettlementCard(RectTransform parent, TMP_FontAsset font, UnityEngine.Events.UnityAction advance,
-            UnityEngine.Events.UnityAction ready, UnityEngine.Events.UnityAction spectate)
+            UnityEngine.Events.UnityAction ready, UnityEngine.Events.UnityAction spectate,
+            RectTransform foldOptions)
         {
             this.font = font;
+            tableRoot = parent;
+            this.foldOptions = foldOptions;
             card = Play2HudArt.Plate("Settlement Card", parent, Vector2.zero, new Vector2(800, 632), "PinePanel", true);
             card.GetComponent<Image>().color = Play2UGui.Hex("152124FF");
             heading = Label("Result Type", card, new Vector2(-230, 283), new Vector2(290, 24), 15, Play2UGui.Gold);
@@ -61,7 +68,7 @@ internal sealed partial class Play2TableHud
             reviewRect.anchorMin = reviewRect.anchorMax = Vector2.right;
             review.gameObject.SetActive(false);
 
-            var viewport = Play2UGui.Fill("Result Viewport", card);
+            var viewport = resultViewport = Play2UGui.Fill("Result Viewport", card);
             viewport.offsetMin = new Vector2(22, 78);
             viewport.offsetMax = new Vector2(-22, -132);
             Play2UGui.Image(viewport, Color.clear, true);
@@ -77,7 +84,7 @@ internal sealed partial class Play2TableHud
             scroll.horizontal = false;
             scroll.movementType = ScrollRect.MovementType.Clamped;
             scroll.scrollSensitivity = 28;
-            var rail = Play2UGui.Fill("Result Scrollbar", card);
+            var rail = resultRail = Play2UGui.Fill("Result Scrollbar", card);
             rail.anchorMin = Vector2.right;
             rail.anchorMax = Vector2.one;
             rail.offsetMin = new Vector2(-14, 78);
@@ -164,7 +171,7 @@ internal sealed partial class Play2TableHud
             var textColor = village ? Play2HudArt.MarketInk : Play2UGui.Cream;
             reason.color = title.color = rematchStatus.color = tableNoAccusation.color =
                 potDetails.color = accusationDetails.color = textColor;
-            heading.color = requestHeading.color = village ? Play2HudArt.MarketBrown : Play2UGui.Gold;
+            heading.color = requestHeading.color = village ? Play2HudArt.MarketAccent : Play2UGui.Gold;
             foreach (var label in content.Find("Result Columns").GetComponentsInChildren<TMP_Text>(true))
                 label.color = village ? Play2HudArt.MarketMuted : Play2UGui.Hex("BAC5C4");
             foreach (var seat in seats) seat.SetVillageTheme(village);
@@ -205,6 +212,7 @@ internal sealed partial class Play2TableHud
             MoveControl(next.transform, view ? tableFooter : card, 294, 39, 162);
             MoveControl(rematchReady.transform, view ? tableFooter : card, -294, 39, 162);
             MoveControl(rematchStatus.transform, view ? tableFooter : card, 0, view ? 65 : 39, view ? 337 : 380);
+            ArrangeOptionalReveals(!view);
             if (!view) return;
             int count = 1 + (rematchReady.gameObject.activeSelf ? 1 : 0) + (next.gameObject.activeSelf ? 1 : 0);
             float width = count == 3 ? 105 : 143;
@@ -227,8 +235,20 @@ internal sealed partial class Play2TableHud
             rect.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, width);
         }
 
+        private void ArrangeOptionalReveals(bool modal)
+        {
+            Transform destination = modal ? card : tableRoot;
+            if (foldOptions.parent != destination) foldOptions.SetParent(destination, false);
+            foldOptions.anchorMin = foldOptions.anchorMax = modal ? new Vector2(.5f, 0) : Vector2.zero;
+            foldOptions.anchoredPosition = modal ? new Vector2(0, 101) : new Vector2(177, 116);
+            float bottom = modal && foldOptions.gameObject.activeSelf ? 132 : 78;
+            resultViewport.offsetMin = new Vector2(22, bottom);
+            resultRail.offsetMin = new Vector2(-14, bottom);
+        }
+
         internal void Hide()
         {
+            ArrangeOptionalReveals(false);
             card.gameObject.SetActive(false);
             tableFooter.gameObject.SetActive(false);
         }
@@ -248,10 +268,12 @@ internal sealed partial class Play2TableHud
             bool automatic = practice && !game.isOver && (oddChips || continueFold || continueSpectating || newPractice && !watching);
             if (newHand || game.hasResult && !hadResult || oddChips && !hadOddChips)
             {
-                viewingTable = game.hasResult && (game.isOver || automatic || game.result?.kind == (int)HoldemResultKind.Showdown);
+                viewingTable = game.hasResult && (game.isOver || automatic || game.rabbitCardCount > 0
+                    || game.result?.kind == (int)HoldemResultKind.Showdown);
                 autoAdvance = automatic;
                 reviewHeld = false;
-                practiceSeconds = PracticeReadSeconds;
+                practiceSeconds = foldOptions.gameObject.activeSelf || game.rabbitCardCount > 0
+                    ? PracticeRevealSeconds : PracticeReadSeconds;
             }
             handId = game.handId;
             hadResult = game.hasResult;
@@ -358,12 +380,13 @@ internal sealed partial class Play2TableHud
         private static string AccusationRecap(HoldemRoomPacket packet, Func<int, string> name)
         {
             var outcomes = packet.game.accusationOutcomes ?? Array.Empty<HoldemAccusationOutcomePacket>();
-            var rows = outcomes.Select(o => $"{name(o.accuser)} → {name(o.target)}   {(o.hit ? "고발 적중" : "고발 실패")}"
+            var rows = outcomes.Select(o => Play2SettlementSummary.AccusationLine(name, o.accuser, o.target, o.hit)
                 + (o.fine > 0 ? $"   벌금 {o.fine}칩" : "")).ToList();
             var last = packet.hasTurnAccusation ? packet.turnAccusation : null;
             if (last != null && last.handId == packet.game.handId &&
-                !outcomes.Any(o => o.accuser == last.accuser && o.target == last.target && o.street == last.street && o.hit == last.caught))
-                rows.Add($"{name(last.accuser)} → {name(last.target)}   {(last.caught ? "고발 적중" : "고발 실패")}");
+                !outcomes.Any(o => o.accuser == last.accuser && o.street == last.street && o.hit == last.caught
+                    && (!last.caught || o.target == last.target)))
+                rows.Add(Play2SettlementSummary.AccusationLine(name, last.accuser, last.target, last.caught));
             return rows.Count == 0 ? NoAccusation : (outcomes.Length > 0 ? "고발 결과\n" : "최근 고발\n") + string.Join("\n", rows);
         }
 
@@ -413,11 +436,13 @@ internal sealed partial class Play2TableHud
                 category.text = shown ? Play2SettlementSummary.HandName(Play2SettlementSummary.Value(seat))
                     : seat.status == (int)HoldemSeatStatus.Folded ? "폴드" : "핸드 비공개";
                 award.text = seat.awarded > 0 ? "+" + seat.awarded + "칩" : "—";
-                award.color = village ? seat.awarded > 0 ? Play2HudArt.MarketBrown : Play2HudArt.MarketMuted
+                award.color = village ? seat.awarded > 0 ? Play2HudArt.MarketAccent : Play2HudArt.MarketMuted
                     : seat.awarded > 0 ? Play2UGui.Gold : Play2UGui.Hex("899A98");
-                background.color = village ? Play2UGui.Hex(seat.awarded > 0 ? "F7D6A2" : "F8ECCE")
+                background.color = village ? Play2UGui.Hex(seat.awarded > 0 ? "413A29" : "252E28")
                     : Play2UGui.Hex(seat.awarded > 0 ? "514930FF" : "243236FF");
-                for (int i = 0; i < hand.Length; i++) hand[i].Present(shown ? seat.visibleCards[i] : -1);
+                var handCards = shown ? seat.visibleCards : seat.shownFoldedCards;
+                for (int i = 0; i < hand.Length; i++)
+                    hand[i].Present(handCards?.Length == 2 ? handCards[i] : -1);
                 var ordered = shown ? Play2SettlementSummary.OrderedBestCards(seat) : Array.Empty<int>();
                 for (int i = 0; i < best.Length; i++) best[i].Present(shown ? ordered[i] : -1);
             }
@@ -472,7 +497,7 @@ internal sealed partial class Play2TableHud
             }
             internal void SetVillageTheme(bool village)
             {
-                source.color = village ? Play2HudArt.MarketBrown : Play2UGui.Gold;
+                source.color = village ? Play2HudArt.MarketAccent : Play2UGui.Gold;
                 message.color = village ? Play2HudArt.MarketInk : Play2UGui.Cream;
                 interpretation.color = village ? Play2HudArt.MarketMuted : Play2UGui.Hex("BAC5C4");
             }

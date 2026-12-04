@@ -151,6 +151,30 @@ public sealed partial class Play2FingerRig : MonoBehaviour
         thumb.Distal.localRotation = thumb.BendRest * Quaternion.AngleAxis(25f * amount, thumb.BendAxis);
     }
 
+    internal void SetAccusationPoint(bool left, float blend)
+    {
+        var hand = hands[left ? 0 : 1];
+        var index = hand[1];
+        Vector3 forward = (index.Bend - index.Base).normalized;
+        Vector3 across = Vector3.ProjectOnPlane(hand[4].Base - index.Base, forward).normalized;
+        Vector3 gatherAxis = Vector3.Cross(across, forward);
+
+        // Shape the folded fingers individually so their silhouettes separate from the index.
+        index.Proximal.localRotation = index.BaseRest;
+        ExtendFinger(left, 1, blend);
+        for (int i = 2; i < hand.Length; i++)
+        {
+            var digit = hand[i];
+            float baseAngle = 56f + (i - 2) * 8f;
+            float bendAngle = 67f - (i - 2) * 6f;
+            Quaternion close = Quaternion.AngleAxis(baseAngle * blend, digit.BaseAxis);
+            Quaternion gather = Quaternion.AngleAxis((6f + (i - 2) * 4f) * blend, gatherAxis);
+            digit.Proximal.localRotation = digit.BasePose(gather) * close;
+            digit.Distal.localRotation = digit.BendRest * Quaternion.AngleAxis(bendAngle * blend, digit.BendAxis);
+        }
+        FoldThumb(left, blend, true);
+    }
+
     internal void ExtendThumb(bool left, float amount)
     {
         var hand = hands[left ? 0 : 1];

@@ -20,13 +20,68 @@ public sealed class Play2TablePreview : MonoBehaviour
     internal int HighlightSeat => HighlightSeats.Length == 0 ? 0 : HighlightSeats[0];
     private Play2SettlementSummary.ShowdownAward[] awards = Array.Empty<Play2SettlementSummary.ShowdownAward>();
     private Play2ShowdownCards showdownCards;
+    private Play2RabbitCards rabbitCards;
     // Includes the time it takes to lay the cards down. Leave the final hand in view before announcing the pot.
-    private const float ShowdownLeadIn = .35f;
+    private const float ShowdownLeadIn = .93f;
     private const float BetweenHandReveals = 1.35f;
     private const float LastHandReadTime = 1.65f;
+    private const float RunoutHandLeadIn = .62f, RunoutLastHandRead = .92f;
+    private const float RunoutRiverRead = 1.26f;
     private float beatUntil;
     private int[] revealOrder = Array.Empty<int>();
     private int openedHands;
+    private int[] showdownSeats = Array.Empty<int>();
+    private float showdownZoom, showdownStarted = -1f;
+    internal bool ShowdownFocused => showdownSeats.Length >= 2 && (
+        lockedRunout && state?.game?.hasResult == false
+        || Showdown is ShowdownBeat.Reveal or ShowdownBeat.Award
+        || Showdown == ShowdownBeat.Waiting && (lockedRunout || !IsDealing && !IsBetting));
+    internal float ShowdownIntroAge => showdownStarted < 0 ? float.PositiveInfinity : Time.unscaledTime - showdownStarted;
+    private Quaternion FeltFacing => Quaternion.Euler(0f, SeatEye.eulerAngles.y, 0f);
+
+    internal bool TryShowdownLabelPoint(int seat, out Vector3 point)
+    {
+        int slot = Array.IndexOf(showdownSeats, seat);
+        point = default;
+        if (slot < 0 || grips[seat - 1]?.RestingFaceUp != true || showdownZoom < .78f) return false;
+        Vector3 world = ShowdownHandCenter(slot) + FeltFacing * new Vector3(0, .01f, -.123f);
+        point = seatCamera.WorldToViewportPoint(world);
+        return point.z > 0;
+    }
+
+    private Vector3 ShowdownHandCenter(int slot)
+    {
+        float spacing = showdownSeats.Length == 2 ? .32f : .242f;
+        float x = (slot - (showdownSeats.Length - 1) * .5f) * spacing;
+        return tabletop.position + FeltFacing * new Vector3(x, .010f, -.281f);
+    }
+
+    private int[] ViewerRelativeShowdownSeats(IEnumerable<int> seats) =>
+        seats.OrderBy(seat => (seat - viewer + players.Length) % players.Length).ToArray();
+    private bool lockedRunout;
+    private int shownRunoutSeats;
+    private float runoutBoardAfter;
+    internal bool LockedRunout => lockedRunout;
+    internal int VisibleShowdownMask
+    {
+        get
+        {
+            int mask = 0;
+            foreach (int seat in showdownSeats)
+                if (grips[seat - 1]?.RestingFaceUp == true) mask |= 1 << seat;
+            return mask;
+        }
+    }
+    internal bool IsRunoutHandShown(int seat) => (shownRunoutSeats & (1 << seat)) != 0;
+    internal int VisibleBoardCount
+    {
+        get
+        {
+            int count = 0;
+            while (count < boardCards.Length && boardCards[count] != null) count++;
+            return count;
+        }
+    }
     internal int RevealingSeat => Showdown == ShowdownBeat.Reveal && openedHands > 0 ? revealOrder[openedHands - 1] : 0;
     internal bool IsHandShown(int seat)
     {
@@ -47,7 +102,7 @@ public sealed class Play2TablePreview : MonoBehaviour
     [SerializeField] private Play2FrontEnd frontEnd;
     [SerializeField] private GameObject[] emoteCharacters;
 
-    private const float BoardScale = 1.82f, BoardTilt = 18f, BoardZ = -.045f;
+    private const float BoardScale = 1.62f, BoardSpacing = .149f, BoardTilt = 18f, BoardZ = -.045f;
     private static float BoardEdgeRise => .060f * BoardScale * Mathf.Sin(BoardTilt * Mathf.Deg2Rad);
     private const float BoardSlideDuration = .36f, BoardBackHold = .7f, BoardFlipDuration = .27f;
     private const float ReadBoardBetweenStreets = .46f;
@@ -81,6 +136,11 @@ public sealed class Play2TablePreview : MonoBehaviour
             Submit(new HoldemWireRequest { type = "chat", text = finale.NextPoseMessage(viewer) });
     }
     private Play2TableReactions reactions;
+    private Play2AccusationScene accusation;
+    private bool wasAccusationPlaying;
+    internal bool AccusationPlaying => accusation?.Playing == true;
+    internal bool PresentsVerdict(HoldemTurnAccusationPacket verdict) => accusation?.Shows(verdict) == true;
+    internal float AccusationFinishAt => accusation?.FinishAt ?? 0f;
     private Play2TableAtmosphere atmosphere;
     private Material cardFaceMaterial, boardFaceMaterial, curvedPaper;
     private readonly Play2FaceContact[] faces = new Play2FaceContact[4];
@@ -90,9 +150,24 @@ public sealed class Play2TablePreview : MonoBehaviour
     private readonly float[] seatLookYaw = new float[4];
     private readonly float[] seatLookVelocity = new float[4];
     private float lookYaw;
+    private float playViewportLeft;
     private bool looking;
     private Play2TableEmotes emotes;
     private Transform SeatEye => eyes[Mathf.Max(0, viewer - 1)];
+    internal bool RabbitRevealed => rabbitCards.Revealed;
+    internal bool RabbitVisible => rabbitCards.Visible;
+    internal void SetRabbitVisible(bool visible) => rabbitCards.Visible = visible;
+    internal Vector3 RabbitLabelPoint => seatCamera.WorldToViewportPoint(rabbitCards.LabelPoint);
+    internal void PresentRabbit(int count, int[] values, bool visible)
+    {
+        int firstSlot = state?.game?.board?.Length ?? 0;
+        float centerSlot = firstSlot + (count - 1) * .5f;
+        var facing = FeltFacing;
+        Vector3 center = facing * new Vector3((centerSlot - 2f) * BoardSpacing, .009f, BoardZ);
+        rabbitCards.Present(count, values, facing, center, BoardSpacing, DealOrigin, visible);
+    }
+    internal bool RabbitCardAt(Vector2 position) => rabbitCards.Contains(seatCamera, position);
+    internal void SetRabbitHover(bool hover) => rabbitCards.SetHover(hover);
     internal float BoardTopViewportY => seatCamera.WorldToViewportPoint(tabletop.position
         + Vector3.ProjectOnPlane(SeatEye.forward, Vector3.up).normalized
             * (BoardZ + .060f * BoardScale * Mathf.Cos(BoardTilt * Mathf.Deg2Rad))
@@ -105,11 +180,22 @@ public sealed class Play2TablePreview : MonoBehaviour
         return seatCamera.WorldToViewportPoint(head.position + Vector3.up * .23f);
     }
     private Transform deck;
+    private static readonly Vector3 DeckRest = new(.29f, .016f, .29f);
     private Vector3 DealOrigin => deck.TransformPoint(Vector3.up * .022f);
     private float animationUntil;
     private float nextPreviewAction;
 
-    internal void SetViewportLeft(float left) => seatCamera.rect = new Rect(left, 0, 1f - left, 1);
+    internal void SetViewportLeft(float left)
+    {
+        playViewportLeft = left;
+        ApplyViewport();
+    }
+
+    private void ApplyViewport()
+    {
+        float left = AccusationPlaying ? 0f : playViewportLeft;
+        seatCamera.rect = new Rect(left, 0, 1f - left, 1f);
+    }
 
     private void LateUpdate()
     {
@@ -122,8 +208,11 @@ public sealed class Play2TablePreview : MonoBehaviour
                 reactions.Release();
             }
             if (seatCamera.pixelHeight > 0) seatCamera.aspect = (float)seatCamera.pixelWidth / seatCamera.pixelHeight;
+            chips.FrameShowdown(FeltFacing, 0f);
             atmosphere.LightPortrait(state.game.sessionWinner);
             finale.Frame(state);
+            rabbitCards.Animate(tableAudio.CardFlip);
+            frontEnd.AlignRabbitCaption();
             if (liveFinalHand && !tookPhoto && finale.Stage >= Play2MatchFinale.Beat.Portrait)
             {
                 tookPhoto = true;
@@ -132,13 +221,21 @@ public sealed class Play2TablePreview : MonoBehaviour
             if (firstPersonChair != null && players[viewer - 1].activeSelf) SetFirstPersonChair(null);
             return;
         }
+        bool cinematic = AccusationPlaying;
+        int stageSeat = accusation.RevealedTarget > 0 ? accusation.RevealedTarget : accusation.Accuser;
+        if (viewer > 0 && (cinematic || wasAccusationPlaying))
+            players[viewer - 1].SetActive(cinematic && accusation.Age >= .30f
+                && accusation.Age < Play2AccusationScene.Duration - .47f
+                && (!accusation.IsStage || stageSeat == viewer));
+        wasAccusationPlaying = cinematic;
         float standFraming = 0f;
         float peek = viewer > 0 ? grips[viewer - 1]?.PeekFocus ?? 0f : 0f;
         if (viewer > 0 && postures[viewer - 1] != null)
         {
             for (int i = 0; i < postures.Length; i++)
             {
-                postures[i].Animate(i + 1 == viewer, chips.WaitToStand(i));
+                bool accusing = cinematic && i + 1 == accusation.Accuser && !accusation.IsStage;
+                postures[i].Animate(i + 1 == viewer && !cinematic, chips.WaitToStand(i), accusing);
                 if (i + 1 != viewer)
                 {
                     postures[i].LeanIntoPush(chips.PushTime(i), tabletop.position);
@@ -169,6 +266,17 @@ public sealed class Play2TablePreview : MonoBehaviour
             if (i + 1 != viewer && players[i].activeInHierarchy)
                 postures[i].RestEmptyArms(grips[i]?.RestingFaceUp == true && push < 0 && !reactions.PlayingReaction(i), tabletop.position);
         }
+        if (cinematic)
+        {
+            FrameAccusation();
+            grips[viewer - 1]?.HideOwnHandForShot();
+        }
+        else
+        {
+            atmosphere.AccusationStage(false, 0, 0, heads);
+            FrameShowdown();
+        }
+        rabbitCards.Animate(tableAudio.CardFlip);
         if (Showdown is ShowdownBeat.Award or ShowdownBeat.Finished) LiftWinningCards();
         reactions?.Animate();
         chips?.UpdateHands();
@@ -193,6 +301,7 @@ public sealed class Play2TablePreview : MonoBehaviour
             head.rotation = Quaternion.AngleAxis(seatLookYaw[i], Vector3.up) * head.rotation;
         }
         emotes?.Animate(viewer, seatLookYaw, chips, reactions);
+        reactions?.AnimateAccusation(cinematic ? accusation.Accuser : 0, cinematic ? accusation.Age : 0f);
         frontEnd.AlignTableLabels();
     }
 
@@ -235,11 +344,12 @@ public sealed class Play2TablePreview : MonoBehaviour
         atmosphere.Initialize(tabletop, players, eyes);
         cardFaceMaterial = Resources.Load<Material>("TablePresentation/CardFace");
         boardFaceMaterial = Resources.Load<Material>("TablePresentation/CommunityCardFace");
+        rabbitCards = new Play2RabbitCards(tabletop, cardPrefab, boardFaceMaterial);
         curvedPaper = Resources.Load<Material>("TablePresentation/PeekPaper");
         chips.Initialize(eyes, chipMaterial, players, faces, seatCamera.transform, tableAudio);
         deck = new GameObject("Dealer deck").transform;
         deck.SetParent(tabletop, false);
-        deck.localPosition = new Vector3(.29f, .016f, .29f);
+        deck.localPosition = DeckRest;
         var template = cardPrefab.transform.Find("Back");
         for (int i = 0; i < 4; i++)
         {
@@ -249,6 +359,7 @@ public sealed class Play2TablePreview : MonoBehaviour
             back.localScale = template.localScale * 1.45f;
         }
         frontEnd.Initialize(this);
+        accusation = new Play2AccusationScene((RectTransform)frontEnd.HudRoot.parent, frontEnd.Font);
         reactions = new Play2TableReactions(this, players, eyes, seatCamera, frontEnd.HudRoot, frontEnd.Font, chips);
         if (emoteCharacters?.Length == players.Length)
         {
@@ -297,8 +408,26 @@ public sealed class Play2TablePreview : MonoBehaviour
         finale?.RestoreGaze();
         chips?.RestoreFlinch();
         foreach (var pose in postures) pose?.Restore();
-        SetState(session.State);
-        AdvanceShowdown();
+        HoldemRoomPacket display = accusation.Present(state, session.State, reactions.BeginAccusation, tableAudio.AccusationCall);
+        bool cinematic = AccusationPlaying;
+        SetState(display);
+        if (cinematic != wasAccusationPlaying) ApplyViewport();
+        frontEnd.ShowCinematic(cinematic);
+        if (!cinematic) AdvanceShowdown();
+        bool focus = !cinematic && ShowdownFocused;
+        if (focus && showdownStarted < 0)
+        {
+            showdownStarted = Time.unscaledTime;
+            tableAudio.BeginShowdown();
+        }
+        else if (!focus) showdownStarted = -1f;
+        tableAudio.SetMusic(state?.hasGame == true && !atmosphere.IsIndoor, focus, VisibleBoardCount, cinematic);
+        if (cinematic)
+        {
+            looking = false;
+            frontEnd.Present(state, session.Status, true);
+            return;
+        }
         if (IsPractice && !IsDealing && Time.time >= nextPreviewAction
             && !frontEnd.WaitingForSpectatorRequest() && session.PlayPreviewOpponent())
             nextPreviewAction = Time.time + 0.65f;
@@ -309,7 +438,7 @@ public sealed class Play2TablePreview : MonoBehaviour
         frontEnd.Present(state, session.Status, chatHasInput || reactionOpen || wheelOpen);
         var mouse = Mouse.current;
         if (mouse == null || !mouse.rightButton.isPressed || !Application.isFocused || !frontEnd.CanLookAround
-            || chatHasInput || reactionOpen || wheelOpen || finale.Active || state?.hasGame != true)
+            || chatHasInput || reactionOpen || wheelOpen || finale.Active || focus || state?.hasGame != true)
             looking = false;
         else if (mouse.rightButton.wasPressedThisFrame)
             looking = seatCamera.pixelRect.Contains(mouse.position.ReadValue())
@@ -317,7 +446,7 @@ public sealed class Play2TablePreview : MonoBehaviour
         else if (looking)
             lookYaw = Mathf.Clamp(lookYaw + mouse.delta.ReadValue().x * .18f, -Poker.Online.FusionClient.MaxLookYaw,
                 Poker.Online.FusionClient.MaxLookYaw);
-        session.SendLook(finale.Active ? 0 : Mathf.RoundToInt(lookYaw));
+        session.SendLook(finale.Active || focus ? 0 : Mathf.RoundToInt(lookYaw));
         if (!chatHasInput && !wheelOpen && !IsDealing && state?.game?.hasResult != true && mouse?.leftButton.wasPressedThisFrame == true
             && UnityEngine.EventSystems.EventSystem.current?.IsPointerOverGameObject() != true
             && seatCamera.pixelRect.Contains(mouse.position.ReadValue())
@@ -325,9 +454,76 @@ public sealed class Play2TablePreview : MonoBehaviour
             grips[viewer - 1].Inspect(!grips[viewer - 1].IsInspecting);
     }
 
+    private void FrameAccusation()
+    {
+        float age = accusation.Age;
+        bool stage = accusation.IsStage;
+        var caller = heads[accusation.Accuser - 1];
+        int respondent = accusation.RevealedTarget;
+        Vector3 line = Vector3.ProjectOnPlane(TableCenter - caller.position, Vector3.up).normalized;
+        Vector3 across = Vector3.Cross(Vector3.up, line);
+        // Keep the lens on the table side of the adjacent seats.
+        Vector3 left = -players[accusation.Accuser - 1].transform.right;
+        if (Vector3.Dot(left, across) < 0f) across = -across;
+        Vector3 point = caller.position + line * .24f - Vector3.up * .20f;
+        Vector3 offset = across * .76f + line * 1.19f + Vector3.up * .30f;
+        if (stage)
+        {
+            var focus = respondent > 0 ? heads[respondent - 1] : caller;
+            Vector3 inward = Vector3.ProjectOnPlane(TableCenter - focus.position, Vector3.up).normalized;
+            Vector3 side = Vector3.Cross(Vector3.up, inward);
+            float approach = Mathf.InverseLerp(Play2AccusationScene.StageAt, Play2AccusationScene.RevealAt, age);
+            point = focus.position - Vector3.up * .04f;
+            offset = inward * Mathf.Lerp(1.62f, 1.50f, approach) + side * .26f + Vector3.up * .25f;
+        }
+        Vector3 position = point + offset;
+        float enter = Mathf.SmoothStep(0f, 1f, age / .30f);
+        float leave = Mathf.SmoothStep(0f, 1f, (Play2AccusationScene.Duration - age) / .47f);
+        float weight = enter * leave;
+        var t = seatCamera.transform;
+        t.SetPositionAndRotation(Vector3.Lerp(t.position, position, weight),
+            Quaternion.Slerp(t.rotation, Quaternion.LookRotation(point - position), weight));
+        seatCamera.fieldOfView = Mathf.Lerp(seatCamera.fieldOfView, accusation.IsStage ? 54f : 55f, weight);
+        atmosphere.AccusationStage(stage, accusation.Accuser, respondent, heads);
+    }
+
+    private void FrameShowdown()
+    {
+        bool focused = ShowdownFocused;
+        showdownZoom = Mathf.MoveTowards(showdownZoom, focused ? 1f : 0f, Time.unscaledDeltaTime / .62f);
+        float blend = Mathf.SmoothStep(0, 1, showdownZoom);
+        if (blend > 0f)
+        {
+            Vector3 forward = FeltFacing * Vector3.forward;
+            Vector3 overhead = tabletop.position - forward * .25f + Vector3.up * 1.18f;
+            Vector3 focus = tabletop.position - forward * .097f;
+            Quaternion angle = Quaternion.LookRotation(focus - overhead, forward);
+            var cameraPose = seatCamera.transform;
+            cameraPose.SetPositionAndRotation(Vector3.Lerp(cameraPose.position, overhead, blend),
+                Quaternion.Slerp(cameraPose.rotation, angle, blend));
+            float fit = Camera.HorizontalToVerticalFieldOfView(62f, seatCamera.aspect);
+            seatCamera.fieldOfView = Mathf.Lerp(seatCamera.fieldOfView, Mathf.Max(46f, fit), blend);
+        }
+        Vector3 farEdge = FeltFacing * new Vector3(-.28f, DeckRest.y, .27f);
+        deck.localPosition = Vector3.Lerp(DeckRest, farEdge, blend);
+        chips.FrameShowdown(FeltFacing, blend);
+        for (int i = 0; i < grips.Length; i++)
+        {
+            var grip = grips[i];
+            if (i + 1 == viewer) grip?.SetViewArmHidden(blend > .18f);
+            if (grip?.RestingFaceUp != true) continue;
+            int slot = Array.IndexOf(showdownSeats, i + 1);
+            grip.PresentOnFelt(slot >= 0 ? ShowdownHandCenter(slot) : default, FeltFacing, slot >= 0 ? blend : 0f);
+        }
+    }
+
+    internal int ChipAimSeat => reactions?.AimSeat ?? 0;
+    internal void ToggleChipAim(int seat) => reactions?.ToggleAim(seat);
+
     internal bool Submit(HoldemWireRequest request)
     {
-        if (request.type == "act") request.chipAimSeat = reactions?.AimSeat ?? 0;
+        if (AccusationPlaying) return false;
+        if (request.type == "act") request.chipAimSeat = ChipAimSeat;
         if (session == null || !session.Submit(request)) return false;
         if (request.type == "act") reactions?.ClearAim();
         return true;
@@ -388,7 +584,7 @@ public sealed class Play2TablePreview : MonoBehaviour
             beatUntil = Time.unscaledTime + ShowdownLeadIn;
             awards = Play2SettlementSummary.ShowdownAwards(game);
             revealOrder = Play2SettlementSummary.RevealOrder(packet);
-            openedHands = sameHand ? 0 : revealOrder.Length;
+            openedHands = sameHand && !lockedRunout ? 0 : revealOrder.Length;
             AwardIndex = 0;
         }
         atmosphere.Present(packet, Showdown, RevealingSeat, HighlightSeats);
@@ -405,6 +601,8 @@ public sealed class Play2TablePreview : MonoBehaviour
             handId = game?.handId;
         }
         if (game == null) return;
+        if (showdown && sameHand && !previous.game.hasResult)
+            showdownSeats = ViewerRelativeShowdownSeats(revealOrder);
         var seatsInHand = game.seats.Where(seat => seat.dealtIn).ToArray();
         for (int i = 0; i < seatsInHand.Length; i++)
         {
@@ -412,12 +610,17 @@ public sealed class Play2TablePreview : MonoBehaviour
             bool own = seat.seat == viewer;
             int player = seat.seat - 1;
             bool folded = seat.status == (int)HoldemSeatStatus.Folded;
-            bool revealed = IsHandShown(seat.seat) && Play2SettlementSummary.IsPublicHand(seat);
+            bool putDown = folded || game.rabbitCardCount > 0;
+            bool revealed = IsHandShown(seat.seat) && Play2SettlementSummary.HasShowdownCards(seat);
             bool showFaces = own && !folded;
             if (showFaces && seat.visibleCards.Length < 2) continue;
             if (!dealtSeats.Add(seat.seat))
             {
-                if (folded) grips[player].Fold();
+                if (putDown)
+                {
+                    grips[player].Fold();
+                    if (folded) grips[player].ShowFoldedCards(seat.shownFoldedCards);
+                }
                 else if (revealed) grips[player].Reveal(seat.visibleCards[0], seat.visibleCards[1]);
                 continue;
             }
@@ -429,9 +632,26 @@ public sealed class Play2TablePreview : MonoBehaviour
             grips[player] = new Play2CardGrip(players[player], own ? seatCamera.transform : null,
                 tabletop, eyes[player], DealOrigin, firstCard, secondCard, delay, gap,
                 showFaces && game.board.Length == 0 && !game.hasResult, curvedPaper, tableAudio.CardSlide);
-            if (folded) grips[player].Fold(false);
+            if (putDown)
+            {
+                grips[player].Fold(false);
+                if (folded) grips[player].ShowFoldedCards(seat.shownFoldedCards);
+            }
             else if (revealed) grips[player].Reveal(seat.visibleCards[0], seat.visibleCards[1], false);
             else animationUntil = Mathf.Max(animationUntil, Time.time + delay + Play2CardGrip.Duration(gap, showFaces && game.board.Length == 0 && !game.hasResult));
+        }
+        if (!lockedRunout && game.runoutHandsPublic && !game.hasResult)
+        {
+            var exposed = seatsInHand.Where(Play2SettlementSummary.HasShowdownCards)
+                .OrderBy(seat => (seat.seat - viewer + players.Length) % players.Length).ToArray();
+            if (exposed.Length >= 2)
+            {
+                lockedRunout = true;
+                showdownSeats = ViewerRelativeShowdownSeats(exposed.Select(seat => seat.seat));
+                float spacing = exposed.Length == 2 ? .82f : .64f;
+                runoutBoardAfter = Time.unscaledTime + RunoutHandLeadIn + (exposed.Length - 1) * spacing + RunoutLastHandRead;
+                StartCoroutine(RevealLockedRunout(exposed, spacing));
+            }
         }
         ScheduleBoardCards(game.board.Length, sameHand);
         if (game.dealPending)
@@ -452,6 +672,14 @@ public sealed class Play2TablePreview : MonoBehaviour
                     return;
                 }
                 if (Time.unscaledTime < beatUntil) return;
+                if (lockedRunout)
+                {
+                    if (VisibleBoardCount == boardCards.Length && Time.time - boardLandedAt[^1] < RunoutRiverRead) return;
+                    Showdown = ShowdownBeat.Award;
+                    beatUntil = Time.unscaledTime + 1.6f;
+                    ShowAwardWinners();
+                    break;
+                }
                 Showdown = ShowdownBeat.Reveal;
                 RevealNextHand();
                 break;
@@ -496,7 +724,7 @@ public sealed class Play2TablePreview : MonoBehaviour
         int next = revealOrder[openedHands++];
         var seat = state.game.seats.First(s => s.seat == next);
         grips[next - 1]?.Reveal(seat.visibleCards[0], seat.visibleCards[1]);
-        tableAudio.CardSlide();
+        tableAudio.CardFlip();
         beatUntil = Time.unscaledTime + (openedHands == revealOrder.Length ? LastHandReadTime : BetweenHandReveals);
     }
 
@@ -549,12 +777,26 @@ public sealed class Play2TablePreview : MonoBehaviour
             StartCoroutine(DealBoardCard(board++, first, animate));
     }
 
+    private IEnumerator RevealLockedRunout(HoldemSeatPacket[] seats, float spacing)
+    {
+        yield return new WaitForSecondsRealtime(RunoutHandLeadIn);
+        for (int i = 0; i < seats.Length; i++)
+        {
+            if (i != 0) yield return new WaitForSecondsRealtime(spacing);
+            var seat = seats[i];
+            grips[seat.seat - 1]?.Reveal(seat.visibleCards[0], seat.visibleCards[1]);
+            shownRunoutSeats |= 1 << seat.seat;
+            tableAudio.CardFlip();
+        }
+    }
+
     private IEnumerator DealBoardCard(int index, int groupStart, bool animate)
     {
         if (animate)
         {
             int ticket = chips.RequestedSweep;
             pendingBoard++;
+            while (AccusationPlaying || chips.WaitingForCheck || Time.unscaledTime < runoutBoardAfter) yield return null;
             // Each new authoritative group gets a reading beat, even if an all-in
             // delivers several streets before the previous group has landed.
             if (groupStart > 0)
@@ -566,7 +808,7 @@ public sealed class Play2TablePreview : MonoBehaviour
                 while (chips.FinishedSweep < ticket) yield return null;
                 waitingForSweep--;
             }
-            float delay = (index - groupStart) * .11f;
+            float delay = (index - groupStart) * (lockedRunout ? .52f : .11f);
             if (delay > 0f) yield return new WaitForSeconds(delay);
         }
         var card = Instantiate(cardPrefab, tabletop);
@@ -579,7 +821,7 @@ public sealed class Play2TablePreview : MonoBehaviour
         Quaternion boardFacing = Quaternion.Euler(0f, SeatEye.eulerAngles.y, 0f);
         // Rest the near edge on the felt and raise the far edge towards this seat.
         Quaternion shown = boardFacing * Quaternion.Euler(-BoardTilt, 0, 0);
-        Vector3 end = boardFacing * new Vector3((index - 2) * .164f, .004f + BoardEdgeRise, BoardZ);
+        Vector3 end = boardFacing * new Vector3((index - 2) * BoardSpacing, .004f + BoardEdgeRise, BoardZ);
         pose.localScale = Vector3.one * BoardScale;
         if (animate)
         {
@@ -593,13 +835,19 @@ public sealed class Play2TablePreview : MonoBehaviour
             motion.Initialization();
             motion.PlayFeedbacks();
 
-            yield return new WaitForSeconds(BoardSlideDuration + BoardBackHold);
+            bool lastRunoutCard = lockedRunout && index == boardCards.Length - 1;
+            float backHold = !lockedRunout ? BoardBackHold : lastRunoutCard ? 1.03f : .42f;
+            yield return new WaitForSeconds(BoardSlideDuration + backHold);
             while (state.game.board.Length <= index) yield return null;
+            if (lastRunoutCard)
+                while (boardCards[index - 1] == null || Time.time < boardLandedAt[index - 1] + .94f)
+                    yield return null;
         }
         SetCardValue(card, state.game.board[index]);
         front.enabled = true;
         if (animate)
         {
+            tableAudio.CardFlip();
             var back = pose.localRotation;
             var from = pose.localPosition;
             for (float t = 0; t < 1; t += Time.deltaTime / BoardFlipDuration)
@@ -612,6 +860,7 @@ public sealed class Play2TablePreview : MonoBehaviour
         }
         pose.SetLocalPositionAndRotation(end, shown);
         boardCards[index] = card;
+        if (index == 4 && animate && lockedRunout) tableAudio.RiverImpact();
         boardLandedAt[index] = Time.time;
         if (animate) pendingBoard--;
         UpdateRequestMarker(index);
@@ -675,6 +924,7 @@ public sealed class Play2TablePreview : MonoBehaviour
     {
         if (session != null) session.EmoteReceived -= PlayEmote;
         emotes?.Dispose();
+        rabbitCards?.Dispose();
         SetFirstPersonChair(null);
         reactions?.Release();
     }
@@ -682,6 +932,7 @@ public sealed class Play2TablePreview : MonoBehaviour
     private void ClearCards()
     {
         showdownCards.Clear();
+        rabbitCards.Reset();
         StopAllCoroutines();
         foreach (var card in cards) Destroy(card.gameObject);
         cards.Clear();
@@ -694,6 +945,12 @@ public sealed class Play2TablePreview : MonoBehaviour
         }
         dealtSeats.Clear();
         board = pendingBoard = waitingForSweep = 0;
+        lockedRunout = false;
+        showdownSeats = Array.Empty<int>();
+        showdownZoom = 0f;
+        showdownStarted = -1f;
+        shownRunoutSeats = 0;
+        runoutBoardAfter = 0f;
         animationUntil = 0f;
     }
 

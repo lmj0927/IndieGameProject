@@ -253,6 +253,14 @@ namespace Poker.Transport
                         response.utteranceError = chatResult.DealerRequest?.Error.ToString();
                         return response;
                     }
+                    if (request.type is "rabbit" or "show-folded")
+                    {
+                        if (!TryId(request.handId, out var shownHand)) return Error(request.id, "MalformedRequest");
+                        var reveal = request.type == "rabbit"
+                            ? room.RevealRabbit(senderConnection, shownHand)
+                            : room.RevealFoldedCards(senderConnection, shownHand, request.action);
+                        return Reply(request.id, reveal, null);
+                    }
                     if (request.version < 0 || !TryId(request.handId, out var hand))
                         return Error(request.id, "MalformedRequest");
                     if (request.type == "rematch-ready")

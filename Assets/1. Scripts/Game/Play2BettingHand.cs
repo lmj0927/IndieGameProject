@@ -13,6 +13,7 @@ internal sealed class Play2BettingHand
     private readonly bool left;
     private readonly Vector3 shoulderLocal, elbowLocal;
     internal const float PickupTime = .16f, ReleaseTime = .36f, TossEnd = .78f;
+    internal const float CheckContact = .34f, CheckSecondContact = .74f, CheckEnd = 1.12f;
     private Vector3 start, release, restingPad;
     private Quaternion facing, restingWrist;
 
@@ -95,11 +96,25 @@ internal sealed class Play2BettingHand
         PlacePalm(point, rotation, curl);
     }
 
-    internal void BeginCheek()
+    internal void BeginFreeHandMotion()
     {
         restingPad = Contact;
         restingWrist = wrist.rotation;
         if (viewModel != null) viewModel.SetActive(true);
+    }
+
+    internal void TapCheck(Vector3 felt, Vector3 forward, float elapsed)
+    {
+        const float release = CheckSecondContact + .04f;
+        float approach = Mathf.SmoothStep(0f, 1f, elapsed / .26f);
+        float recover = Mathf.SmoothStep(0f, 1f, (elapsed - release) / (CheckEnd - release));
+        float distance = Mathf.Min(Mathf.Abs(elapsed - CheckContact), Mathf.Abs(elapsed - CheckSecondContact));
+        float bounce = Mathf.SmoothStep(0f, .039f, distance / ((CheckSecondContact - CheckContact) / 2f));
+        Vector3 home = camera != null ? ViewPoint(new Vector3(.28f, -.48f, .20f)) : restingPad;
+        Quaternion palm = fingers.PalmRotation(left, forward - Vector3.up * .19f, Vector3.down);
+        float weight = approach * (1f - recover);
+        PlacePalm(Vector3.Lerp(home, felt + Vector3.up * bounce, weight),
+            Quaternion.Slerp(camera != null ? palm : restingWrist, palm, weight), .13f * weight, fingertips: true);
     }
 
     internal void RubCheek(Vector3 cheek, Transform eye, float elapsed)
@@ -162,6 +177,30 @@ internal sealed class Play2BettingHand
         if (viewModel != null) viewModel.SetActive(false);
     }
 
+    internal void AccusationPoint(Vector3 target, Vector3 lens, float time)
+    {
+        upper.localRotation = upperRest;
+        lower.localRotation = lowerRest;
+        wrist.localRotation = wristRest;
+        Vector3 home = wrist.position;
+        Vector3 shoulder = upper.position;
+        Vector3 direction = (target - shoulder).normalized;
+        float reach = Vector3.Distance(upper.position, lower.position) + Vector3.Distance(lower.position, home);
+        Vector3 windup = shoulder + direction * (.29f * reach) + Vector3.up * (.28f * reach);
+        Vector3 extended = shoulder + direction * (.965f * reach);
+        float gather = Mathf.SmoothStep(0f, 1f, (time - .46f) / .61f);
+        float strike = Mathf.SmoothStep(0f, 1f, (time - 1.08f) / .28f);
+        float release = Mathf.SmoothStep(0f, 1f, (time - 3.39f) / .29f);
+        Vector3 tip = Vector3.Lerp(Vector3.Lerp(Vector3.Lerp(home, windup, gather), extended, strike), home, release);
+        Play2TableArm.Reach(upper, lower, wrist, tip);
+
+        float blend = gather * (1f - release);
+        Vector3 dorsal = (lens - wrist.position).normalized + Vector3.up * .28f;
+        Quaternion aim = fingers.PointingRotation(left, target - wrist.position, dorsal);
+        wrist.rotation = Quaternion.Slerp(wrist.rotation, aim, blend);
+        fingers.SetAccusationPoint(left, blend);
+    }
+
     internal void Gesture(Vector3 target, Vector3 origin, float elapsed, Play2Gesture gesture)
     {
         float rise = Mathf.SmoothStep(0, 1, Mathf.Clamp01(elapsed / .22f));
@@ -173,7 +212,9 @@ internal sealed class Play2BettingHand
             point = ViewPoint(Vector3.Lerp(new Vector3(.30f, -.43f, .29f), new Vector3(.20f, -.14f, .53f), weight));
         if (gesture == Play2Gesture.Point)
         {
-            if (camera == null) point = origin + toward * (.22f * weight) + Vector3.up * (.12f * weight);
+            if (camera == null)
+                point = origin + toward * (.22f * weight)
+                    + Vector3.up * (.12f * weight);
         }
         else if (gesture == Play2Gesture.ThumbsDown)
         {

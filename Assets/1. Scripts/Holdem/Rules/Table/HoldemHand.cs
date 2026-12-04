@@ -296,6 +296,30 @@ namespace Poker.Foundation
             return WithComplete(checked(Version + 1), board, deck, CurrentBetting, settlement);
         }
 
+        internal int RabbitCardCount
+        {
+            get
+            {
+                if (!IsComplete || BoardCount >= 5 || Result.Kind == HoldemResultKind.Showdown) return 0;
+                int dealt = 0;
+                foreach (int count in revealCounts)
+                {
+                    if (dealt == BoardCount) return count;
+                    dealt += count;
+                }
+                return 0;
+            }
+        }
+
+        internal Card[] ReadRabbitCards()
+        {
+            int count = RabbitCardCount;
+            if (count == 0) return Array.Empty<Card>();
+            Deck rabbit = deck.Copy();
+            rabbit.Draw(1);
+            return rabbit.Draw(count);
+        }
+
         internal bool HasRevealedHand(SeatId seat)
         {
             if (!WasDealtIn(seat)) return false;

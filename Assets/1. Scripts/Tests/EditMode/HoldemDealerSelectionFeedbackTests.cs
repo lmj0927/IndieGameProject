@@ -50,7 +50,12 @@ namespace Poker.Foundation.Tests
             Assert.That(after.PotAmount, Is.EqualTo(caught ? 3 : 5));
             foreach (var peer in peers)
             {
-                var packet = HoldemRoomPacketMapper.Create(room.Read(peer));
+                var packet = JsonUtility.FromJson<HoldemRoomPacket>(
+                    JsonUtility.ToJson(HoldemRoomPacketMapper.Create(room.Read(peer))));
+                Assert.That(packet.hasTurnAccusation, Is.True);
+                Assert.That(packet.turnAccusation.caught, Is.EqualTo(caught));
+                Assert.That(packet.turnAccusation.accuser, Is.EqualTo(2));
+                Assert.That(packet.turnAccusation.target, Is.EqualTo(caught ? 3 : 0));
                 Assert.DoesNotThrow(() => HoldemHistoryPacketReader.Read(packet));
             }
             for (int i = 0; i < 32 && State.Result == null; i++)

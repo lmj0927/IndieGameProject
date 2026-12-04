@@ -41,7 +41,7 @@ internal sealed class Play2EmotionWheelGraphic : UnityEngine.UI.MaskableGraphic
             float end = (i + .5f) * sector - 1.35f;
             bool active = i == selected;
             Color fill = village
-                ? active ? Play2UGui.Hex("F5B96C") : Play2UGui.Hex("EEE1BDEB")
+                ? active ? Play2HudArt.MarketAccent : Play2UGui.Hex("28342CEF")
                 : active ? Play2UGui.Hex("DFC28C") : Play2UGui.Hex("18372DF2");
             Band(mesh, InnerRadius, Radius, start, end, fill);
             Band(mesh, Radius - 3f, Radius, start, end,

@@ -125,7 +125,8 @@ namespace Poker.Online
                 var settings = PhotonAppSettings.Global.AppSettings.GetCopy();
                 if (!Guid.TryParse(settings.AppIdFusion, out var id) || id == Guid.Empty)
                 { RecordConnectionError("MissingAppId"); Dispose(); return false; }
-                settings.FixedRegion = Region; settings.AppVersion = "omc-host-v1";
+                settings.FixedRegion = Region;
+                settings.AppVersion = $"omc-host-v{HoldemRoomPacketMapper.ProtocolVersion}";
                 // The official native encryptor is a separate Photon support download, not in this SDK.
                 // This development transport must not be described as encrypted or release-ready.
                 settings.encryptionMode = Photon.Realtime.EncryptionMode.PayloadEncryption;

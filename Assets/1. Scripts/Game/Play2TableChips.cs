@@ -9,8 +9,15 @@ using UnityEngine;
 internal sealed class Play2TableChips : MonoBehaviour
 {
     private readonly Transform[] pile = new Transform[18];
+    private readonly Renderer[] pileRenderers = new Renderer[18];
+    private readonly List<Renderer> travellingChips = new();
+    private float showdownFraming;
+    private Quaternion showdownFacing;
+    private bool hideTravelling, gatheringLastPot;
     private readonly Transform[] moving = new Transform[4];
     private readonly Play2BettingHand[] hands = new Play2BettingHand[4];
+    private readonly bool[] checkQueued = new bool[4];
+    private readonly float[] checkStarted = { -1f, -1f, -1f, -1f };
     private readonly Queue<(HoldemHistoryEntryPacket bet, int sweep, int chips)> beats = new();
     private Play2WagerFelt felt;
     private int sweeping, sweepCount;
@@ -42,7 +49,20 @@ internal sealed class Play2TableChips : MonoBehaviour
         return false;
     }
     internal bool IsAnimating => activeSeat >= 0 || beats.Count > 0 || sweeping != 0;
-    internal bool IsBetting(int index)
+    internal bool WaitingForCheck
+    {
+        get
+        {
+            for (int i = 0; i < checkQueued.Length; i++)
+                if (checkQueued[i] || checkStarted[i] >= 0f
+                    && Time.time - checkStarted[i] < Play2BettingHand.CheckSecondContact + .08f) return true;
+            return false;
+        }
+    }
+
+    internal bool IsBetting(int index) => checkQueued[index] || checkStarted[index] >= 0f || HasWagerMotion(index);
+
+    private bool HasWagerMotion(int index)
     {
         if (activeSeat == index) return true;
         foreach (var beat in beats) if (beat.bet?.seat == index + 1) return true;
@@ -79,7 +99,8 @@ internal sealed class Play2TableChips : MonoBehaviour
         sound = audio;
         for (int i = 0; i < pile.Length; i++)
         {
-            pile[i] = MakeChip("Pot chip", StackColor(i));
+            pile[i] = MakeChip("Pot chip", StackColor(i), inPot: true);
+            pileRenderers[i] = pile[i].GetComponent<Renderer>();
             pile[i].localPosition = StackPosition(i);
             pile[i].localRotation = Quaternion.Euler(0, StackYaw(i), 0);
         }
@@ -92,19 +113,50 @@ internal sealed class Play2TableChips : MonoBehaviour
             allInStack[i] = MakeChip("All-in chip " + (i + 1), StackColor(i % 2 == 0 ? 0 : 6));
     }
 
-    private static Vector3 StackPosition(int i) => PotPosition
-        + new Vector3((i / 6) * .071f, (i % 6) * .0062f, (i / 6 == 1 ? -.025f : 0));
+    private Vector3 StackPosition(int i)
+    {
+        var offsets = new Vector3((i / 6) * .071f, (i % 6) * .0062f, i / 6 == 1 ? -.025f : 0);
+        var usual = PotPosition + offsets;
+        if (showdownFraming <= 0f) return usual;
+        var farSide = new Vector3(.17f, PotPosition.y, .33f) + offsets;
+        return Vector3.Lerp(usual, showdownFacing * farSide, showdownFraming);
+    }
+
+    internal void FrameShowdown(Quaternion facing, float framing)
+    {
+        bool wasFramed = showdownFraming > 0f;
+        showdownFacing = facing;
+        showdownFraming = framing;
+        if (!wasFramed && framing <= 0f) return;
+        bool hide = framing > .22f;
+        if (hideTravelling != hide)
+        {
+            hideTravelling = hide;
+            foreach (var renderer in travellingChips) renderer.forceRenderingOff = hide;
+        }
+        for (int i = 0; i < pile.Length; i++)
+        {
+            if (!gatheringLastPot) pile[i].localPosition = StackPosition(i);
+            pileRenderers[i].forceRenderingOff = gatheringLastPot ? hide
+                : framing > .22f && framing < .92f;
+        }
+    }
 
     private static Color StackColor(int index) => index / 6 == 1 ? Play2UGui.Hex("405D71") : Play2UGui.Hex("AE5042");
     private static float StackYaw(int index) => (index * 47 + 9) % 360;
 
-    private Transform MakeChip(string label, Color color)
+    private Transform MakeChip(string label, Color color, bool inPot = false)
     {
         var chip = new GameObject(label).transform;
         chip.SetParent(transform, false);
         chip.gameObject.AddComponent<MeshFilter>().sharedMesh = chipMesh;
         var renderer = chip.gameObject.AddComponent<MeshRenderer>();
         renderer.sharedMaterials = new[] { material, material };
+        if (!inPot)
+        {
+            travellingChips.Add(renderer);
+            renderer.forceRenderingOff = hideTravelling;
+        }
         Tint(renderer, 0, color);
         Tint(renderer, 1, Play2UGui.Cream);
         chip.gameObject.SetActive(false);
@@ -150,7 +202,7 @@ internal sealed class Play2TableChips : MonoBehaviour
         {
             var entry = history.entries[i];
             if (entry.seat < 1 || entry.seat > moving.Length) continue;
-            if (entry.hasAction && entry.action == (int)BettingActionKind.Check) sound.Check();
+            if (entry.hasAction && entry.action == (int)BettingActionKind.Check) checkQueued[entry.seat - 1] = true;
             if (entry.hasAction && entry.action == (int)BettingActionKind.Fold
                 || entry.kind == (int)HoldemHistoryKind.FixedFold) sound.Fold();
             if (!entry.hasAction || entry.amount <= 0) continue;
@@ -211,6 +263,7 @@ internal sealed class Play2TableChips : MonoBehaviour
             }
             else FreeHand(cheekSeat).RubCheek(FaceFrame(cheekSeat).TransformPoint(rubAnchor), eyes[cheekSeat], elapsed);
         }
+        UpdateChecks();
         if (activeSeat < 0) return;
         int index = activeSeat;
         float time = Time.time - began;
@@ -269,6 +322,40 @@ internal sealed class Play2TableChips : MonoBehaviour
             foreach (var token in allInStack) token.gameObject.SetActive(false);
         hands[activeSeat].Rest();
         activeSeat = -1;
+    }
+
+    private void UpdateChecks()
+    {
+        for (int index = 0; index < checkStarted.Length; index++)
+        {
+            if (checkStarted[index] < 0f && !checkQueued[index]) continue;
+            bool occupied = HasWagerMotion(index) || cheekSeat == index;
+            float elapsed = Time.time - checkStarted[index];
+            if (checkStarted[index] >= 0f && (occupied || elapsed >= Play2BettingHand.CheckEnd))
+            {
+                checkStarted[index] = -1f;
+                if (!occupied) RestHand(index);
+            }
+            if (occupied) continue;
+            if (checkStarted[index] < 0f)
+            {
+                if (!checkQueued[index]) continue;
+                checkQueued[index] = false;
+                if (index + 1 != viewer && !players[index].activeInHierarchy) continue;
+                checkStarted[index] = Time.time;
+                FreeHand(index).BeginFreeHandMotion();
+                elapsed = 0f;
+            }
+            Vector3 toward = Vector3.ProjectOnPlane(transform.position - eyes[index].position, Vector3.up).normalized;
+            Vector3 left = Vector3.Cross(toward, Vector3.up);
+            Vector3 felt = transform.position - toward * .40f + left * .17f + Vector3.up * .014f;
+            hands[index].TapCheck(felt, toward, elapsed);
+            float previous = elapsed - Time.deltaTime;
+            if (previous < Play2BettingHand.CheckContact && elapsed >= Play2BettingHand.CheckContact)
+                sound.Check();
+            if (previous < Play2BettingHand.CheckSecondContact && elapsed >= Play2BettingHand.CheckSecondContact)
+                sound.Check(second: true);
+        }
     }
 
     private void StartBet(HoldemHistoryEntryPacket entry)
@@ -363,7 +450,7 @@ internal sealed class Play2TableChips : MonoBehaviour
             if (cheekSeat >= 0) hands[cheekSeat]?.Rest();
             cheekSeat = target;
             cheekStarted = Time.time;
-            FreeHand(target).BeginCheek();
+            FreeHand(target).BeginFreeHandMotion();
             Vector3 v = Vector3.ProjectOnPlane(dropPoint - hitPoint, Vector3.up) * 3.3f;
             felt.Throw(hitPoint, chip.localRotation, v + Vector3.up * .09f, new Vector3(5.5f, -9f, 3.5f));
             chip.gameObject.SetActive(false);
@@ -459,6 +546,7 @@ internal sealed class Play2TableChips : MonoBehaviour
 
     private IEnumerator GatherLastPot(int index, bool animate)
     {
+        gatheringLastPot = true;
         Vector3 outward = Vector3.ProjectOnPlane(transform.InverseTransformPoint(eyes[index].position), Vector3.up).normalized;
         Vector3 side = Vector3.Cross(Vector3.up, outward);
         Vector3 edge = outward * .42f - side * .19f;
@@ -521,11 +609,14 @@ internal sealed class Play2TableChips : MonoBehaviour
     private void ResetHands()
     {
         StopAllCoroutines();
+        gatheringLastPot = false;
         for (int i = 0; i < pile.Length; i++)
             if (pile[i] != null) pile[i].localPosition = StackPosition(i);
         RestoreFlinch();
         foreach (var token in allInStack) if (token != null) token.gameObject.SetActive(false);
         beats.Clear();
+        Array.Clear(checkQueued, 0, checkQueued.Length);
+        for (int i = 0; i < checkStarted.Length; i++) checkStarted[i] = -1f;
         felt?.Clear();
         cheekSeat = -1;
         FinishedSweep = RequestedSweep;

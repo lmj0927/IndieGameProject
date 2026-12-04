@@ -39,7 +39,6 @@ public sealed class Play2RoomSession : MonoBehaviour
     internal bool WaitingForDealer => pendingRoomStart != null;
     internal bool IsConnecting => WaitingForDealer || connecting || (online != null && state == null);
     internal bool IsLocal => preview != null;
-    internal bool PracticeDealerMissing => IsLocal && roomAnalyzer == null;
     internal bool WatchingPractice { get; private set; }
     internal bool IsHost => IsLocal || (online != null && online.IsHost);
     internal string RoomCode => online?.RoomName ?? "";
@@ -150,8 +149,8 @@ public sealed class Play2RoomSession : MonoBehaviour
         if (preview == null || game == null || game.currentSeat <= 1 || game.dealPending
             || game.revealPending || game.hasResult) return false;
         Guid actor = previewSeats[game.currentSeat - 1];
-        if (practiceConversation.TryAccuse(state, preview, actor, practiceRandom, roomAnalyzer != null)) return true;
-        practiceConversation.BeforeBet(state, preview, actor, practiceRandom, roomAnalyzer != null);
+        if (practiceConversation.TryAccuse(state, preview, actor, practiceRandom)) return true;
+        practiceConversation.BeforeBet(state, preview, actor, practiceRandom);
         return preview.TryPlayPracticeOpponent(actor, practicePolicies[game.currentSeat - 2], practiceRandom);
     }
 
@@ -330,7 +329,8 @@ public sealed class Play2RoomSession : MonoBehaviour
         var host = new HoldemClientIdentity(nickname.Length == 0 ? "플레이어" : nickname);
         preview = new HoldemHostCommandBridge(host, HoldemLlmTableDealer.CreateConfig(),
             new SeatId(1), previewRandom, utterancePolicy: HoldemLlmTableDealer.CreateUtterancePolicy(), chatEnabled: true);
-        previewDealer = new HoldemLlmTableDealer(preview, roomAnalyzer, practicePlayer: new SeatId(1));
+        previewDealer = new HoldemLlmTableDealer(preview,
+            new Poker.Llm.HoldemPracticeMentAnalyzer(roomAnalyzer), practicePlayer: new SeatId(1));
         string[] opponents = { "황소", "고양이", "부엉이" };
         for (int i = 0; i < previewSeats.Length; i++)
         {

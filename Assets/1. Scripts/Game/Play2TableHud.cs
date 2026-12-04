@@ -7,6 +7,7 @@ using Poker.Foundation;
 using Poker.Transport;
 using TMPro;
 using UnityEngine;
+using UnityEngine.InputSystem;
 
 internal sealed partial class Play2TableHud
 {
@@ -15,21 +16,35 @@ internal sealed partial class Play2TableHud
     private readonly RectTransform root, controls, sizing, accusation, betAdjustments, allInOption;
     private readonly RectTransform[] topControls;
     private readonly RectTransform[] seatPanels = new RectTransform[4];
+    private readonly TextMeshProUGUI[] showdownHandRanks = new TextMeshProUGUI[4];
+    private readonly CanvasGroup showdownIntro;
+    private readonly double[] showdownOdds = new double[4];
+    private string oddsHand;
+    private int oddsBoardCount = -1, oddsMask;
+    private readonly TextMeshProUGUI showdownOddsHeading;
     private readonly TextMeshProUGUI[] seatStates = new TextMeshProUGUI[4];
+    private readonly UnityEngine.UI.RawImage[] seatPortraits = new UnityEngine.UI.RawImage[4];
+    private readonly UnityEngine.UI.Image[] seatWagerBacks = new UnityEngine.UI.Image[4];
     private readonly UnityEngine.UI.Image[] seatTurns = new UnityEngine.UI.Image[4];
     private readonly UnityEngine.UI.Outline[] seatOutlines = new UnityEngine.UI.Outline[4];
     private readonly TextMeshProUGUI street, potAndAnte, turn, notice, target, feedback, betHeading, betHand, accusationHand;
     private readonly UnityEngine.UI.Image[] suspectPlates;
     private readonly TextMeshProUGUI[] suspectNames;
     private readonly SettlementCard settlementCard;
-    private readonly RectTransform showdownCaption, photoCaption, photoNote;
+    private readonly RectTransform showdownCaption, photoCaption, photoNote, optionalReveal;
+    private readonly UnityEngine.UI.Button showLeft, showRight, showBoth;
+    private readonly TextMeshProUGUI rabbitCaption;
+    private float rabbitRequestAt = float.NegativeInfinity;
+    private bool rabbitInTableView;
+    private const float RabbitFinaleReadSeconds = 6f;
+    private string requestedOptionalRevealFor;
     private readonly TextMeshProUGUI champion, placements, photoQuote;
     private float photoWidth;
     private readonly UnityEngine.UI.Button photoPose;
     private Play2MatchFinale.Beat lastFinale;
     private readonly TextMeshProUGUI showdownTitle, showdownDetail;
     private Play2TablePreview.ShowdownBeat lastBeat;
-    private int lastAwardIndex, lastRevealingSeat;
+    private int lastAwardIndex, lastRevealingSeat, lastRunoutBoard, lastRunoutHands;
     private readonly Play2InGameSettings settings;
     private readonly TextMeshProUGUI[] seatLabels = new TextMeshProUGUI[4], seatStacks = new TextMeshProUGUI[4];
     private readonly UnityEngine.UI.Image[] actionRows = new UnityEngine.UI.Image[4];
@@ -44,7 +59,7 @@ internal sealed partial class Play2TableHud
     private readonly UnityEngine.UI.Button[] potButtons = new UnityEngine.UI.Button[4];
     private UnityEngine.UI.Slider amountSlider;
     internal bool CanOpenChat => packet != null && !settings.IsOpen && !handGuide.IsOpen;
-    internal bool CanOpenEmotes => !actionMenuOpen && !sizing.gameObject.activeSelf && !accusation.gameObject.activeSelf;
+    internal bool CanOpenEmotes => !sizing.gameObject.activeSelf && !accusation.gameObject.activeSelf;
     private long WholeStack
     {
         get { var self = packet.game.seats.First(s => s.seat == packet.viewerSeat); return self.stack + self.streetContribution; }
@@ -100,6 +115,11 @@ internal sealed partial class Play2TableHud
             seatOutlines[i] = outline;
             var line = Play2UGui.Panel("Turn Marker", plate, new Vector2(-69, 0), new Vector2(3, 38), Play2UGui.Gold);
             seatTurns[i] = line.GetComponent<UnityEngine.UI.Image>();
+            var portrait = Play2UGui.Rect("Character Face", plate, Vector2.zero, new Vector2(21, 21))
+                .gameObject.AddComponent<UnityEngine.UI.RawImage>();
+            portrait.raycastTarget = false;
+            Play2HudArt.SetSeatPortrait(portrait, i + 1);
+            seatPortraits[i] = portrait;
             var label = Play2UGui.Text("Info", plate, "", new Vector2(0, 13), new Vector2(136, 20), 17,
                 Play2UGui.Cream, font, style: FontStyles.Bold);
             label.richText = false;
@@ -112,6 +132,9 @@ internal sealed partial class Play2TableHud
             stack.textWrappingMode = TextWrappingModes.NoWrap;
             Play2HudArt.Fit(stack, 14);
             seatStacks[i] = stack;
+            seatWagerBacks[i] = Play2HudArt.Plate("Wager Emphasis", plate, Vector2.zero, Vector2.zero, "MarketMoss")
+                .GetComponent<UnityEngine.UI.Image>();
+            seatWagerBacks[i].enabled = false;
             seatStates[i] = Play2UGui.Text("Seat State", plate, "", new Vector2(0, -19), new Vector2(136, 17), 14,
                 Play2UGui.Gold, font);
             seatStates[i].richText = false;
@@ -127,7 +150,7 @@ internal sealed partial class Play2TableHud
         Play2HudArt.Fit(notice, 12);
         noticePanel.gameObject.SetActive(false);
 
-        controls = Play2UGui.Panel("Turn Controls", root, new Vector2(-175, 72), new Vector2(318, 107), Color.clear);
+        controls = Play2UGui.Panel("Turn Controls", root, new Vector2(-177, 69), new Vector2(326, 107), Color.clear);
         controls.anchorMin = controls.anchorMax = new Vector2(1, 0);
         baseActions = controls.gameObject.AddComponent<CanvasGroup>();
         ownTurn = Play2UGui.Rect("Your Turn", controls, new Vector2(-91, 26), new Vector2(102, 34));
@@ -167,11 +190,47 @@ internal sealed partial class Play2TableHud
         handGuide = new Play2HandGuide(root, (RectTransform)parent, font);
         (sizing, betHand, target, betHeading, betAdjustments, allInOption) = BuildBetPicker(root, font);
         (accusation, accusationHand, suspectPlates, suspectNames) = BuildAccusationPicker(root, font);
-        showdownCaption = Play2HudArt.Plate("Showdown Caption", root, new Vector2(-190, 65), new Vector2(344, 82), "PlayingBadge");
-        showdownCaption.anchorMin = showdownCaption.anchorMax = Vector2.right;
-        showdownTitle = Play2UGui.Text("Showdown Title", showdownCaption, "", new Vector2(0, 13), new Vector2(317, 44),
+        showdownOddsHeading = Play2UGui.Text("Showdown Odds Heading", root, "메인 팟 승률", Vector2.zero,
+            new Vector2(158, 25), 15, Play2UGui.Cream, font, style: FontStyles.Bold);
+        showdownOddsHeading.gameObject.SetActive(false);
+        for (int i = 0; i < showdownHandRanks.Length; i++)
+        {
+            var plate = Play2HudArt.Plate("Revealed Hand " + (i + 1), root, Vector2.zero, new Vector2(172, 42), "MarketSeat");
+            var label = Play2UGui.Text("Name and Rank", plate, "", Vector2.zero, new Vector2(158, 39), 15,
+                Play2HudArt.MarketInk, font, style: FontStyles.Bold);
+            label.richText = false;
+            label.textWrappingMode = TextWrappingModes.NoWrap;
+            Play2HudArt.Fit(label, 12);
+            showdownHandRanks[i] = label;
+            plate.gameObject.SetActive(false);
+        }
+        optionalReveal = Play2HudArt.Plate("Optional Reveals", root, new Vector2(177, 116), new Vector2(326, 49), "MarketPanel");
+        optionalReveal.anchorMin = optionalReveal.anchorMax = Vector2.zero;
+        showLeft = Play2HudArt.Button("Show Folded Left", optionalReveal, "왼쪽 공개", new Vector2(-107, 0),
+            new Vector2(101, 34), "MarketButton", Play2HudArt.MarketInk, font, () => ShowFolded(1), 15);
+        showRight = Play2HudArt.Button("Show Folded Right", optionalReveal, "오른쪽 공개", Vector2.zero,
+            new Vector2(101, 34), "MarketButton", Play2HudArt.MarketInk, font, () => ShowFolded(2), 15);
+        showBoth = Play2HudArt.Button("Show Folded Both", optionalReveal, "전체 공개", new Vector2(107, 0),
+            new Vector2(101, 34), "MarketButton", Play2HudArt.MarketInk, font, () => ShowFolded(3), 15);
+        var rabbitLabel = Play2UGui.Panel("Rabbit Hunting", root, Vector2.zero, new Vector2(172, 25),
+            Play2UGui.Hex("153437F2"));
+        rabbitCaption = Play2UGui.Text("Rabbit Caption", rabbitLabel, "", Vector2.zero, new Vector2(166, 25), 14,
+            Play2UGui.Hex("C6F0E5"), font, style: FontStyles.Bold);
+        rabbitCaption.raycastTarget = false;
+        rabbitLabel.gameObject.SetActive(false);
+        optionalReveal.gameObject.SetActive(false);
+        var intro = Play2HudArt.Plate("Showdown Intro", root, Vector2.zero, new Vector2(243, 71), "MarketPanel");
+        Play2UGui.Text("Showdown", intro, "쇼다운", Vector2.zero, new Vector2(219, 60), 37,
+            Play2HudArt.MarketAccent, font, style: FontStyles.Bold);
+        Play2UGui.Panel("Rule", intro, new Vector2(0, -35), new Vector2(180, 2), Play2HudArt.MarketAccent);
+        showdownIntro = intro.gameObject.AddComponent<CanvasGroup>();
+        showdownIntro.blocksRaycasts = showdownIntro.interactable = false;
+        intro.gameObject.SetActive(false);
+        showdownCaption = Play2HudArt.Plate("Showdown Caption", root, new Vector2(0, 49), new Vector2(280, 66), "PlayingBadge");
+        showdownCaption.anchorMin = showdownCaption.anchorMax = new Vector2(.5f, 0);
+        showdownTitle = Play2UGui.Text("Showdown Title", showdownCaption, "", new Vector2(0, 10), new Vector2(260, 35),
             37, Play2UGui.Gold, font, style: FontStyles.Bold);
-        showdownDetail = Play2UGui.Text("Showdown Detail", showdownCaption, "", new Vector2(0, -19), new Vector2(317, 25),
+        showdownDetail = Play2UGui.Text("Showdown Detail", showdownCaption, "", new Vector2(0, -17), new Vector2(260, 23),
             18, Play2UGui.Cream, font);
         showdownTitle.richText = showdownDetail.richText = false;
         Play2HudArt.Fit(showdownTitle, 16);
@@ -217,7 +276,8 @@ internal sealed partial class Play2TableHud
         photoCaption.gameObject.SetActive(false);
         photoNote.gameObject.SetActive(false);
         photoPose.gameObject.SetActive(false);
-        settlementCard = new SettlementCard(root, font, AdvanceHand, table.ToggleRematchReady, table.WatchRemainingPractice);
+        settlementCard = new SettlementCard(root, font, AdvanceHand, table.ToggleRematchReady, table.WatchRemainingPractice,
+            optionalReveal);
         topControls = new[] { (RectTransform)leaveButton.transform, potPanel, handGuide.HelpButton,
             (RectTransform)settingsButton.transform, noticePanel };
         BuildVillageChrome(font);
@@ -237,6 +297,7 @@ internal sealed partial class Play2TableHud
             if (settings.IsOpen) settings.Close();
             handGuide.Close();
             settlementCard.Hide();
+            table.PresentRabbit(0, null, false);
             CloseActionPanels();
             root.gameObject.SetActive(false);
             return;
@@ -244,12 +305,18 @@ internal sealed partial class Play2TableHud
         bool dealing = table.IsDealing;
         var beat = table.Showdown;
         bool showingHands = beat == Play2TablePreview.ShowdownBeat.Reveal;
+        bool showingRunout = table.LockedRunout
+            && (!value.game.hasResult || beat == Play2TablePreview.ShowdownBeat.Waiting);
+        int runoutBoard = table.ShowdownFocused ? table.VisibleBoardCount : -1;
+        int runoutHands = table.ShowdownFocused ? table.VisibleShowdownMask : 0;
         bool showingAwards = beat == Play2TablePreview.ShowdownBeat.Award;
+        bool tableCloseup = table.ShowdownFocused;
         bool beforeAward = showingHands || beat == Play2TablePreview.ShowdownBeat.Waiting;
         bool actionPending = table.ActionPending;
         var verdict = value.hasTurnAccusation ? value.turnAccusation : null;
+        bool cinematicVerdict = table.PresentsVerdict(verdict);
         string verdictKey = verdict != null && verdict.handId == value.game.handId
-            ? $"a:{verdict.handId}:{verdict.street}:{verdict.accuser}:{verdict.target}" : null;
+            ? $"a:{verdict.handId}:{verdict.street}:{verdict.accuser}:{verdict.caught}" : null;
         if (value.game.hasResult && (packet?.game.hasResult != true || packet.game.handId != value.game.handId))
         {
             announceSettlement = packet?.hasGame == true && packet.game.handId == value.game.handId;
@@ -259,14 +326,17 @@ internal sealed partial class Play2TableHud
                 settlementRevealUntil += 1.1f;
                 if (verdictKey != null)
                 {
-                    if (!shownNotices.Contains(verdictKey)) settlementRevealUntil = Time.unscaledTime + VerdictReadTime;
+                    if (cinematicVerdict) settlementRevealUntil = Mathf.Max(settlementRevealUntil, table.AccusationFinishAt);
+                    else if (!shownNotices.Contains(verdictKey)) settlementRevealUntil = Time.unscaledTime + VerdictReadTime;
                     else if (noticeKey == verdictKey) settlementRevealUntil = Mathf.Max(settlementRevealUntil, noticeUntil);
                 }
             }
         }
         bool settlementReady = !value.game.hasResult
             || Time.unscaledTime >= settlementRevealUntil && !dealing && !table.IsBetting && !beforeAward && !showingAwards;
-        if (value.game.isOver && settlementReady && value.game.hasResult) table.BeginFinale();
+        if (value.game.isOver && settlementReady && value.game.hasResult
+            && (value.game.rabbitCardCount == 0 || Time.unscaledTime >= settlementRevealUntil + RabbitFinaleReadSeconds))
+            table.BeginFinale();
         var finale = table.FinaleBeat;
         bool group = finale >= Play2MatchFinale.Beat.Pullback;
         bool portrait = finale >= Play2MatchFinale.Beat.Portrait;
@@ -275,6 +345,7 @@ internal sealed partial class Play2TableHud
         if (!themeChanged && ReferenceEquals(packet, value) && lastStatus == status && wasDealing == dealing
             && wasSettlementReady == settlementReady && wasWaitingToReveal == table.WaitingToReveal && wasActionPending == actionPending && lastBeat == beat
             && lastFinale == finale && lastAwardIndex == table.AwardIndex && lastRevealingSeat == table.RevealingSeat
+            && lastRunoutBoard == runoutBoard && lastRunoutHands == runoutHands
             && (!portrait || Mathf.Approximately(photoWidth, root.rect.width))) return;
         themeChanged = false;
         bool awaitingWinner = beforeAward || (value.game.hasResult && !settlementReady && beat == Play2TablePreview.ShowdownBeat.None);
@@ -294,6 +365,8 @@ internal sealed partial class Play2TableHud
         lastBeat = beat;
         lastAwardIndex = table.AwardIndex;
         lastRevealingSeat = table.RevealingSeat;
+        lastRunoutBoard = runoutBoard;
+        lastRunoutHands = runoutHands;
         wasDealing = dealing;
         wasWaitingToReveal = table.WaitingToReveal;
         wasSettlementReady = settlementReady;
@@ -312,16 +385,14 @@ internal sealed partial class Play2TableHud
             photoQuote.text = $"{DisplayName(selectionForPhoto.speaker)}  “{Brief(selectionForPhoto.text, 64)}”\n{selectionForPhoto.boardIndex + 1}번째 공용 카드  →  {Play2HandGuide.CardText(Poker.Foundation.Card.FromId(selectionForPhoto.card))}";
         if (portrait)
         {
+            var winner = game.seats.FirstOrDefault(seat => seat.seat == game.sessionWinner);
             champion.text = $"최종 우승   {Name(game.sessionWinner)}";
+            if (winner != null) champion.text += $"   최종 보유 {winner.stack}칩";
             LayoutFinalPlaces(game);
         }
-        showdownCaption.gameObject.SetActive(showingHands || showingAwards);
-        if (showingHands)
-        {
-            showdownTitle.text = "쇼다운";
-            showdownDetail.text = table.RevealingSeat > 0 ? $"{Name(table.RevealingSeat)} 패 공개" : "패 공개";
-        }
-        else if (showingAwards)
+        var shownBoard = showingRunout ? game.board.Take(runoutBoard).ToArray() : null;
+        showdownCaption.gameObject.SetActive(showingAwards);
+        if (showingAwards)
         {
             var paid = game.seats.FirstOrDefault(seat => seat.seat == table.HighlightSeat);
             showdownTitle.text = paid == null ? "쇼다운" : Play2SettlementSummary.HandName(Play2SettlementSummary.Value(paid));
@@ -338,6 +409,9 @@ internal sealed partial class Play2TableHud
         street.text = EntryFee(game, packet.rules);
         if (!village) potAndAnte.rectTransform.anchoredPosition = new Vector2(0, street.gameObject.activeSelf ? 6 : 0);
         phase.text = PhaseName(game.street);
+        int[] revealedBoard = tableCloseup ? game.board.Take(table.VisibleBoardCount).ToArray() : Array.Empty<int>();
+        bool completeOdds = tableCloseup && RefreshShowdownOdds(game, revealedBoard, runoutHands);
+        showdownOddsHeading.gameObject.SetActive(completeOdds);
         long paidTotal = 0;
         long myShownStack = 0;
         string myStatus = "";
@@ -348,6 +422,25 @@ internal sealed partial class Play2TableHud
             var seat = game.seats.FirstOrDefault(s => s.seat == i + 1);
             seatPanels[i].gameObject.SetActive(!group && seat != null
                 && !(seat.viewer && (village || dealing && game.board.Length == 0 && !game.hasResult)));
+            var handRank = showdownHandRanks[i];
+            bool inShowdown = tableCloseup && seat?.visibleCards?.Length == 2
+                && (showingRunout ? table.IsRunoutHandShown(i + 1) : table.IsHandShown(i + 1));
+            if (inShowdown)
+            {
+                string name = seat.viewer ? "나" : Name(seat.seat);
+                string chance = "";
+                if (completeOdds)
+                {
+                    double valueOfOdds = showdownOdds[i];
+                    chance = revealedBoard.Length == 5
+                        ? valueOfOdds == 1 ? "   100%" : valueOfOdds > 0 ? "   공동 1위" : "   0%"
+                        : $"   {(revealedBoard.Length < 3 ? "약 " : "")}{valueOfOdds * 100:0.0}%";
+                }
+                handRank.text = name + chance + "\n" + Play2HandGuide.VisibleRank(seat.visibleCards, revealedBoard);
+                handRank.color = showingAwards && Array.IndexOf(table.HighlightSeats, seat.seat) >= 0
+                    ? Play2HudArt.MarketAccent : Play2HudArt.MarketInk;
+            }
+            else handRank.text = "";
             if (seat == null) continue;
             long displayedAward = showingAwards && table.CurrentAward != null
                 ? table.CurrentAward.PayoutThroughThisPot(game, seat.seat) : awaitingWinner ? 0L : seat.awarded;
@@ -362,6 +455,8 @@ internal sealed partial class Play2TableHud
                 : beforeAward && seat.status == (int)HoldemSeatStatus.Busted && Play2SettlementSummary.IsPublicHand(seat) ? "올인"
                 : seat.status == (int)HoldemSeatStatus.Busted ? "탈락"
                 : !game.hasResult && seat.streetContribution > 0 ? $"베팅 {seat.streetContribution}칩" : "";
+            if (seat.shownFoldedCards?.Any(card => card >= 0) == true)
+                seatStates[i].text += "  " + FormatShownCards(seat.shownFoldedCards);
             if (!game.hasResult && seat.status == (int)HoldemSeatStatus.Active && packet.hasHistory)
             {
                 var lastWager = packet.history?.entries?.LastOrDefault(entry => entry.seat == seat.seat
@@ -374,6 +469,8 @@ internal sealed partial class Play2TableHud
                 var valueOfHand = HandEvaluator.Evaluate(seat.revealedBestCards.Select(Poker.Foundation.Card.FromId).ToArray());
                 seatStates[i].text = Play2SettlementSummary.HandName(valueOfHand);
             }
+            if (showingRunout && !seat.viewer && table.IsRunoutHandShown(seat.seat) && seat.visibleCards?.Length == 2)
+                seatStates[i].text = Play2HandGuide.VisibleRank(seat.visibleCards, shownBoard);
             bool won = game.hasResult && displayedAward > 0;
             if (won)
             {
@@ -392,7 +489,6 @@ internal sealed partial class Play2TableHud
             bool hasTurn = seat.currentActor && !game.hasResult && !packet.paused
                 && !game.dealPending && !game.revealPending && !dealing;
             seatTurns[i].enabled = hasTurn || won && !seat.viewer;
-            seatTurns[i].rectTransform.anchoredPosition = new Vector2(seat.viewer ? -94 : -69, 0);
             seatOutlines[i].enabled = hasTurn && !seat.viewer;
             if (hasTurn && !seat.viewer)
                 seatStates[i].text = "차례" + (seat.streetContribution > 0 ? $"  |  베팅 {seat.streetContribution}칩" : "");
@@ -405,7 +501,7 @@ internal sealed partial class Play2TableHud
         }
         potAndAnte.text = paidTotal == 0 ? $"팟  {game.pot}칩"
             : paidTotal < game.pot ? $"남은 팟  {game.pot - paidTotal}칩"
-            : village ? $"{paidTotal}칩 지급" : $"지급 완료  {paidTotal}칩";
+            : $"이번 판 +{paidTotal}칩";
         bool wasActing = acting;
         acting = game.hasLegal && game.currentSeat == packet.viewerSeat && !packet.paused
             && !game.hasResult && !game.dealPending && !game.revealPending && !dealing && !actionPending;
@@ -424,29 +520,36 @@ internal sealed partial class Play2TableHud
         if (!acting || !sameWindow || previous.currentSeat != game.currentSeat)
             CloseActionPanels();
         DrawActions();
+        if (sizing.gameObject.activeSelf) RefreshWagerTargets();
         if (acting && game.canAccuseOnTurn && (previous?.version != game.version || suspects.Length == 0))
         {
             suspects = game.seats.Where(s => s.dealtIn && s.seat != packet.viewerSeat && s.status != (int)HoldemSeatStatus.Folded).Select(s => s.seat).ToArray();
             suspectIndex = 0;
             UpdateSuspect();
         }
-        handGuide.Present(packet, dealing, group);
+        PresentOptionalReveals(game, settlementReady, (!group || finale == Play2MatchFinale.Beat.Recap) && !tableCloseup);
+        handGuide.Present(packet, dealing, group || tableCloseup, shownBoard);
         handGuide.PresentWallet(myShownStack, myStatus);
+        handGuide.HighlightTurn(acting);
         accusationHand.text = handGuide.CurrentRank;
         if (settlementReady && (finale == Play2MatchFinale.Beat.None || portrait)) settlementCard.Present(packet, settlement, table.IsHost, table.IsPractice, table.WatchingPractice, actionPending, DisplayName);
         else settlementCard.Hide();
+        rabbitInTableView = !tableCloseup && (!group || finale == Play2MatchFinale.Beat.Recap);
+        table.PresentRabbit(game.hasResult && settlementReady ? game.rabbitCardCount : 0, game.rabbitCards,
+            rabbitInTableView && settlementCard.ViewingTable);
         turn.text = packet.paused ? "연결 대기 중" : table.WaitingToReveal ? "칩 모으는 중"
-            : game.dealPending || game.revealPending || dealing && game.board.Length > 0 ? "카드 공개 중"
+            : game.dealPending ? "딜러가 카드 준비 중"
+            : game.revealPending || dealing && game.board.Length > 0 ? "카드 공개 중"
             : dealing ? "손패 배분 중" : "처리 중";
         turn.color = Play2UGui.Cream;
         turn.gameObject.SetActive(packet.paused || dealing || !game.hasResult && (game.dealPending || game.revealPending || actionPending));
         // A restored hand already has its public verdict in the recap.
         if (verdictKey != null && previous?.handId != game.handId) shownNotices.Add(verdictKey);
-        if (verdictKey != null)
+        if (verdictKey != null && !cinematicVerdict)
         {
             var result = verdict;
-            string outcome = $"{Name(result.accuser)} → {Name(result.target)}   "
-                + (result.caught ? $"고발 적중\n{Name(result.target)} 폴드" : $"고발 실패\n{Name(result.accuser)} 폴드");
+            string outcome = Play2SettlementSummary.AccusationLine(Name, result.accuser, result.target, result.caught)
+                + $"\n{Name(result.caught ? result.target : result.accuser)} 폴드";
             if (!result.caught && packet.hasHistory)
             {
                 var fine = packet.history?.entries?.LastOrDefault(entry =>
@@ -470,9 +573,18 @@ internal sealed partial class Play2TableHud
         }
     }
 
+    internal void CloseForCinematic()
+    {
+        CloseActionPanels();
+        handGuide.Close();
+        if (settings.IsOpen) settings.Close();
+        ClearSelection();
+    }
+
     private void OpenSettings()
     {
-        CloseMoreActions();
+        handGuide.CloseStrengthInfo();
+        CloseActionPanels();
         ClearSelection();
         settings.Open();
     }
@@ -520,16 +632,59 @@ internal sealed partial class Play2TableHud
         photoCaption.anchoredPosition = new Vector2(0, -52f - height / 2f);
     }
 
+    private bool RefreshShowdownOdds(HoldemGamePacket game, int[] board, int visibleMask)
+    {
+        if (visibleMask == 0) return false;
+        if (oddsHand == game.handId && oddsBoardCount == board.Length && oddsMask == visibleMask) return true;
+        var seats = game.seats.Where(Play2SettlementSummary.HasShowdownCards).OrderBy(seat => seat.seat).ToArray();
+        if (seats.Length < 2 || seats.Any(seat => (visibleMask & (1 << seat.seat)) == 0)) return false;
+        var odds = HoldemShowdownOdds.Calculate(board.Select(Poker.Foundation.Card.FromId).ToArray(),
+            seats.Select(seat => seat.visibleCards.Select(Poker.Foundation.Card.FromId).ToArray()).ToArray());
+        for (int i = 0; i < seats.Length; i++) showdownOdds[seats[i].seat - 1] = odds[i];
+        oddsHand = game.handId;
+        oddsBoardCount = board.Length;
+        oddsMask = visibleMask;
+        return true;
+    }
+
     // Read the finished head pose and seat camera after the all-in rise and first-person lean.
     internal void AlignTableLabels()
     {
         if (packet == null || !root.gameObject.activeInHierarchy) return;
         var area = root.rect;
         AlignVillageChrome();
-        turn.rectTransform.anchoredPosition = new Vector2(0, (table.BoardTopViewportY - .5f) * area.height + 18f);
+        AlignRabbitCaption();
+        float boardTop = (table.BoardTopViewportY - .5f) * area.height;
+        turn.rectTransform.anchoredPosition = new Vector2(0, boardTop + 18f);
+        bool closeup = table.ShowdownFocused;
+        float age = table.ShowdownIntroAge;
+        bool titleShowing = closeup && age < .97f;
+        showdownIntro.gameObject.SetActive(titleShowing);
+        if (titleShowing)
+            showdownIntro.alpha = Mathf.Min(Mathf.Clamp01(age / .14f), Mathf.Clamp01((.97f - age) / .22f));
+        turn.enabled = !titleShowing && !showdownOddsHeading.gameObject.activeSelf;
+        showdownOddsHeading.enabled = !titleShowing;
+        showdownOddsHeading.rectTransform.anchoredPosition = new Vector2(0, boardTop + 22f);
         for (int i = 0; i < seatPanels.Length; i++)
         {
+            var rank = showdownHandRanks[i];
+            var band = (RectTransform)rank.transform.parent;
+            Vector3 slot = default;
+            bool showRank = closeup && rank.text.Length > 0 && table.TryShowdownLabelPoint(i + 1, out slot);
+            band.gameObject.SetActive(showRank);
+            if (showRank)
+            {
+                float width = Mathf.Min(155f, area.width * .19f);
+                band.sizeDelta = new Vector2(width, 41);
+                rank.rectTransform.sizeDelta = new Vector2(width - 8f, 39);
+                band.anchoredPosition = new Vector2((slot.x - .5f) * area.width, (slot.y - .5f) * area.height);
+            }
             var plate = seatPanels[i];
+            if (closeup)
+            {
+                seatVisibility[i].alpha = 0f;
+                continue;
+            }
             if (!plate.gameObject.activeSelf) continue;
             if (i + 1 == packet.viewerSeat)
             {
@@ -568,11 +723,8 @@ internal sealed partial class Play2TableHud
             if (keyboard.escapeKey.wasPressedThisFrame) settings.Close();
             return;
         }
-        if (chatFocused)
-        {
-            CloseMoreActions();
-            return;
-        }
+        if (chatFocused) return;
+        if (keyboard.escapeKey.wasPressedThisFrame && handGuide.CloseStrengthInfo()) return;
         if (handGuide.IsOpen)
         {
             if (keyboard.escapeKey.wasPressedThisFrame || keyboard.hKey.wasPressedThisFrame) handGuide.Close();
@@ -582,8 +734,7 @@ internal sealed partial class Play2TableHud
         bool selecting = sizing.gameObject.activeSelf || accusation.gameObject.activeSelf;
         if (!selecting && keyboard.escapeKey.wasPressedThisFrame)
         {
-            if (actionMenuOpen) CloseMoreActions();
-            else OpenSettings();
+            OpenSettings();
             return;
         }
         if (keyboard.hKey.wasPressedThisFrame && !selecting) handGuide.Toggle();
@@ -630,7 +781,7 @@ internal sealed partial class Play2TableHud
     {
         if (!acting)
         {
-            CloseMoreActions();
+            RefreshTurnControls();
             return;
         }
 
@@ -642,7 +793,6 @@ internal sealed partial class Play2TableHud
         SetAction(2, !legal.bet && !legal.raise && legal.hasAllInTarget ? "올인" : opening ? "베팅" : "레이즈",
             legal.bet || legal.raise || legal.hasAllInTarget);
         SetAction(3, "고발", packet.game.canAccuseOnTurn);
-        turnContext.text = legal.callAmount > 0 ? $"맞추려면 {legal.callAmount}칩" : "추가로 낼 칩 없음";
         RefreshTurnControls();
     }
 
@@ -767,6 +917,7 @@ internal sealed partial class Play2TableHud
         target.text = $"{betAmount - paid}칩";
         betHand.text = packet.game.legal.callAmount > 0 ? $"콜 {packet.game.legal.callAmount}칩 포함" : "";
         amountSlider.SetValueWithoutNotify(betAmount > maximumBet ? maximumBet + 1 : betAmount);
+        RefreshWagerTargets();
     }
 
     private void UpdateSuspect()
@@ -786,10 +937,73 @@ internal sealed partial class Play2TableHud
         }
     }
 
+    private void PresentOptionalReveals(HoldemGamePacket game, bool settlementReady, bool tableVisible)
+    {
+        var own = game.seats.FirstOrDefault(seat => seat.viewer);
+        bool folded = tableVisible && game.hasResult && settlementReady
+            && own?.status == (int)HoldemSeatStatus.Folded && own.visibleCards?.Length == 2;
+        int[] revealed = own?.shownFoldedCards;
+        bool leftShown = revealed?.Length == 2 && revealed[0] >= 0;
+        bool rightShown = revealed?.Length == 2 && revealed[1] >= 0;
+        showLeft.gameObject.SetActive(folded && !leftShown);
+        showRight.gameObject.SetActive(folded && !rightShown);
+        showBoth.gameObject.SetActive(folded && (!leftShown || !rightShown));
+        optionalReveal.gameObject.SetActive(showLeft.gameObject.activeSelf || showRight.gameObject.activeSelf || showBoth.gameObject.activeSelf);
+        if (optionalReveal.gameObject.activeSelf)
+        {
+            bool active = !packet.paused;
+            showLeft.interactable = showRight.interactable = showBoth.interactable = active;
+        }
+
+    }
+
+    internal void AlignRabbitCaption()
+    {
+        bool visible = table.RabbitVisible && root.gameObject.activeInHierarchy;
+        var label = (RectTransform)rabbitCaption.transform.parent;
+        label.gameObject.SetActive(visible);
+        if (!visible) return;
+        var point = table.RabbitLabelPoint;
+        var area = root.rect;
+        label.anchoredPosition = new Vector2((point.x - .5f) * area.width, (point.y - .5f) * area.height - 14f);
+        rabbitCaption.text = table.RabbitRevealed ? "래빗헌팅  /  참고 카드" : "래빗헌팅  /  카드 클릭";
+    }
+
+    private static string FormatShownCards(int[] cards) => string.Join("  ",
+        cards.Where(card => card >= 0).Select(card => Play2HandGuide.CardText(Poker.Foundation.Card.FromId(card))));
+
+    private void ShowFolded(int sides)
+    {
+        if (packet?.game?.hasResult != true || !wasSettlementReady) return;
+        var request = Command("show-folded");
+        request.action = sides;
+        if (table.Submit(request)) requestedOptionalRevealFor = packet.game.handId;
+    }
+
+    internal bool HandleRabbitPointer(bool blockActions)
+    {
+        bool viewing = rabbitInTableView && settlementCard.ViewingTable && !settings.IsOpen && !handGuide.IsOpen;
+        table.SetRabbitVisible(viewing);
+        var mouse = Mouse.current;
+        bool hover = viewing && !blockActions && packet?.paused == false && mouse != null && Application.isFocused
+            && UnityEngine.EventSystems.EventSystem.current?.IsPointerOverGameObject() != true
+            && table.RabbitCardAt(mouse.position.ReadValue());
+        table.SetRabbitHover(hover);
+        if (hover && mouse.leftButton.wasPressedThisFrame && Time.unscaledTime - rabbitRequestAt >= .5f
+            && table.Submit(Command("rabbit")))
+        {
+            rabbitRequestAt = Time.unscaledTime;
+            requestedOptionalRevealFor = packet.game.handId;
+        }
+        return hover;
+    }
+
     internal void TickPracticeAdvance(bool interacting)
     {
         if (!table.IsPractice || packet?.game == null || !wasSettlementReady) return;
-        bool halt = interacting || packet.game.isOver && table.FinaleBeat < Play2MatchFinale.Beat.Recap || handGuide.IsOpen || settings.IsOpen || packet.paused || table.ActionPending || table.IsDealing || table.IsBetting;
+        bool halt = interacting || packet.game.isOver && table.FinaleBeat < Play2MatchFinale.Beat.Recap
+            || handGuide.IsOpen || settings.IsOpen || packet.paused || table.ActionPending || table.IsDealing || table.IsBetting;
+        if (requestedOptionalRevealFor == packet.game.handId) settlementCard.StayForPhoto();
         settlementCard.TickPractice(halt, AdvanceHand);
     }
 
@@ -810,7 +1024,6 @@ internal sealed partial class Play2TableHud
 
     private void CloseActionPanels()
     {
-        CloseMoreActions();
         sizing.gameObject.SetActive(false);
         accusation.gameObject.SetActive(false);
         SetPickerOpen(false);

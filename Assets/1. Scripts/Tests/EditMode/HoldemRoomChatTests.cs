@@ -3,6 +3,7 @@ using System.Linq;
 using NUnit.Framework;
 using Poker.Application;
 using Poker.Transport;
+using UnityEngine;
 
 namespace Poker.Foundation.Tests
 {
@@ -13,7 +14,10 @@ namespace Poker.Foundation.Tests
 
         private sealed class StableRandom : IRandomSource
         {
-            public int NextInt(int exclusiveMax) => exclusiveMax - 1;
+            private readonly int? pattern;
+            private int calls;
+            internal StableRandom(int? pattern = null) => this.pattern = pattern;
+            public int NextInt(int exclusiveMax) => ++calls % 52 == 0 ? pattern ?? exclusiveMax - 1 : exclusiveMax - 1;
         }
 
         private static HoldemConfig LlmConfig() => new HoldemConfig(100, 1, 2, HoldemRevealPolicy.PauseAfterCommunityReveal,
@@ -81,6 +85,36 @@ namespace Poker.Foundation.Tests
                 "Ordinary chat must never reach the dealer.");
         }
 
+        [TestCase(3, new int[] { 0, 1, 2, 3 })]
+        [TestCase(10, new int[] { 0, 3 })]
+        public void ChatRetainsTheStreetAtSendTimeForEverySeat(int pattern, int[] streets)
+        {
+            Create(random: new StableRandom(pattern));
+            Assert.That(room.SubmitChat(peers[0], new HoldemRoomChat(Guid.NewGuid(), "대기")).Accepted, Is.True);
+            Start();
+            foreach (int street in streets)
+            {
+                var game = room.Read(peers[0]).Game;
+                Assert.That(game.Street, Is.EqualTo((HoldemStreet)street));
+                Assert.That(room.SubmitChat(peers[street], new HoldemRoomChat(Guid.NewGuid(), game.Street.ToString())).Accepted, Is.True);
+                if (game.Street == HoldemStreet.River) break;
+                CloseBetting();
+                var deal = room.ReadPendingDealerTurn(peers[0]).Turn.CreateUnchangedCommand(Guid.NewGuid());
+                Assert.That(room.DealUnchanged(peers[0], deal).Accepted, Is.True);
+                game = room.Read(peers[0]).Game;
+                Assert.That(room.ResumeAfterReveal(peers[0], new HoldemRevealCommand(
+                    game.SessionId, game.HandId, Guid.NewGuid(), game.SessionVersion, game.Street)).Accepted, Is.True);
+            }
+            foreach (var peer in peers)
+            {
+                var packet = JsonUtility.FromJson<HoldemRoomPacket>(
+                    JsonUtility.ToJson(HoldemRoomPacketMapper.Create(room.Read(peer))));
+                CollectionAssert.AreEqual(new[] { -1 }.Concat(streets), packet.chat.entries.Select(entry => entry.street));
+                CollectionAssert.AreEqual(new long[] { 0 }.Concat(Enumerable.Repeat(1L, streets.Length)),
+                    packet.chat.entries.Select(entry => entry.handNumber));
+            }
+        }
+
         [Test]
         public void OnlyMarkedLineReachesDealerAndTheMarkStaysWithTheSender()
         {
@@ -101,7 +135,7 @@ namespace Poker.Foundation.Tests
                 Assert.That(packet.ownUtterances.entries.Length, Is.EqualTo(peer == peers[2] ? 1 : 0));
                 Assert.That(packet.hasPublicUtterances && packet.publicUtterances.entries.Length > 0, Is.False);
             }
-            CollectionAssert.AreEquivalent(new[] { "sequence", "seat", "text" },
+            CollectionAssert.AreEquivalent(new[] { "sequence", "seat", "text", "handNumber", "street" },
                 typeof(HoldemChatEntryPacket).GetFields().Select(f => f.Name), "A chat line must not carry a dealer marker.");
 
             CloseBetting();
