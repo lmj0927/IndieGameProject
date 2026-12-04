@@ -38,7 +38,8 @@ public sealed class Play2FrontEnd : MonoBehaviour
         hud = new Play2TableHud(canvasObject.transform, table, chatCanvas.Font, this);
         HudRoot = (RectTransform)canvasRect.Find("Game HUD");
         gameVisibility = HudRoot.gameObject.AddComponent<CanvasGroup>();
-        chatVisibility = chatCanvas.GetComponent<CanvasGroup>() ?? chatCanvas.gameObject.AddComponent<CanvasGroup>();
+        if (!chatCanvas.TryGetComponent(out chatVisibility))
+            chatVisibility = chatCanvas.gameObject.AddComponent<CanvasGroup>();
         ApplyTableTheme(!Play2TableAtmosphere.DarkRoom);
     }
 
